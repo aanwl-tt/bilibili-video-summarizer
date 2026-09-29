@@ -61,8 +61,7 @@ export function buildUserPrompt(args: {
   segmentCount: number;
   subtitleText: string;
 }): string {
-  return USER_PROMPT_TEMPLATE
-    .replace("<<<TITLE>>>", args.title)
+  return USER_PROMPT_TEMPLATE.replace("<<<TITLE>>>", args.title)
     .replace("<<<DURATION>>>", String(args.duration))
     .replace("<<<SEGMENT_COUNT>>>", String(args.segmentCount))
     .replace("<<<SUBTITLE_TEXT>>>", args.subtitleText);
@@ -72,18 +71,24 @@ export function parseJsonResponse(content: string): Record<string, unknown> {
   // Stage 1: strip markdown code fence
   const fenceMatch = content.match(/```(?:json)?\s*\n?([\s\S]*?)```/);
   if (fenceMatch) {
-    try { return JSON.parse(fenceMatch[1].trim()); } catch {}
+    try {
+      return JSON.parse(fenceMatch[1].trim());
+    } catch {}
   }
 
   // Stage 2: direct parse
-  try { return JSON.parse(content); } catch {}
+  try {
+    return JSON.parse(content);
+  } catch {}
 
   // Stage 3: brace scan
   const braceMatch = content.match(/\{[\s\S]*\}/);
   if (braceMatch) {
-    try { return JSON.parse(braceMatch[0]); } catch {}
+    try {
+      return JSON.parse(braceMatch[0]);
+    } catch {}
   }
 
   // Fallback: throw error instead of returning a fake summary
-  throw new Error(`LLM 响应解析失败: ${content.slice(0, 300)}`);
+  throw new Error("LLM 响应不是有效 JSON，请调整模型后重试");
 }

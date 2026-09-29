@@ -13,6 +13,9 @@ export interface Chapter {
 }
 
 export interface SummaryResult {
+  cid?: number;
+  page?: number;
+  coverage?: { from: number; to: number; complete: boolean };
   bvid: string;
   title: string;
   author: string;
@@ -77,6 +80,8 @@ export interface ProviderInfo {
 }
 
 export interface HistoryEntry {
+  cid?: number;
+  cacheKey?: string;
   id: string;
   timestamp: number;
   bvid: string;

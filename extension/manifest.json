@@ -4,10 +4,12 @@
   "name": "Bilibili Summarizer",
   "version": "0.1.0",
   "description": "AI-powered structured notes for Bilibili videos",
-  "minimum_chrome_version": "114",
+  "minimum_chrome_version": "120",
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
   "permissions": ["storage", "sidePanel", "tabs"],
   "host_permissions": [
     "*://*.bilibili.com/*",
+    "https://*.hdslb.com/*",
     "https://api.anthropic.com/*",
     "https://api.openai.com/*",
     "https://api.deepseek.com/*",

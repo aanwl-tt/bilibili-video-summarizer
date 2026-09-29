@@ -1,0 +1,82 @@
+import type { VideoMetadata, SubtitleSegment } from "./video";
+import type { SummaryResult, Chapter } from "./api";
+import type { ExtensionSettings } from "./settings";
+
+export type TaskStatus =
+  | "queued"
+  | "fetching"
+  | "chunking"
+  | "merging"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+export interface TaskConfig {
+  provider: string;
+  displayName: string;
+  baseUrl: string;
+  apiFormat?: "openai" | "anthropic";
+  model: string;
+  depth: ExtensionSettings["defaultDepth"];
+  chunkChars: number;
+  maxTokens: number;
+  promptVersion: number;
+  strategyVersion: number;
+}
+export interface ChunkResult {
+  chapters: Chapter[];
+  overall_summary: string;
+  tags: string[];
+}
+export interface SummaryTask {
+  fromCache?: boolean;
+  id: string;
+  cacheKey: string;
+  video: VideoMetadata;
+  config: TaskConfig;
+  status: TaskStatus;
+  priority: number;
+  createdAt: number;
+  updatedAt: number;
+  segments?: SubtitleSegment[];
+  chunks: ChunkResult[];
+  merges: Record<string, { overall_summary: string; tags: string[] }>;
+  totalChunks: number;
+  calls: number;
+  estimatedCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  coveredUntil: number;
+  result?: SummaryResult;
+  error?: string;
+  storageError?: boolean;
+}
+export const isActive = (s: TaskStatus) =>
+  ["queued", "fetching", "chunking", "merging"].includes(s);
+export const videoKey = (v: Pick<VideoMetadata, "bvid" | "cid">) =>
+  `${v.bvid}:${v.cid}`;
+export const cacheKey = (v: VideoMetadata, c: TaskConfig) =>
+  JSON.stringify([
+    videoKey(v),
+    c.provider,
+    c.baseUrl,
+    c.apiFormat,
+    c.model,
+    c.depth,
+    c.chunkChars,
+    c.maxTokens,
+    c.promptVersion,
+    c.strategyVersion,
+  ]);
+export function matchesTask(
+  video: VideoMetadata | null,
+  task: SummaryTask | null,
+  id?: string,
+) {
+  return (
+    !!video &&
+    !!task &&
+    videoKey(video) === videoKey(task.video) &&
+    (!id || task.id === id)
+  );
+}

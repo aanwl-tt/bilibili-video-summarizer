@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import type { HistoryEntry, SummaryResult } from "../../shared/types/api";
 import SummaryView from "./SummaryView";
 import { formatTime } from "../utils/formatTime";
+import { validateChunk } from "../../services/schema";
 
 interface Props {
   history: HistoryEntry[];
@@ -10,7 +11,12 @@ interface Props {
   showToast: (msg: string) => void;
 }
 
-export default function HistoryPanel({ history, onBack, onDelete, showToast }: Props) {
+export default function HistoryPanel({
+  history,
+  onBack,
+  onDelete,
+  showToast,
+}: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [viewing, setViewing] = useState<HistoryEntry | null>(null);
   const [showCheckboxes, setShowCheckboxes] = useState(false);
@@ -36,9 +42,10 @@ export default function HistoryPanel({ history, onBack, onDelete, showToast }: P
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = entries.length === 1
-      ? `${entries[0].title || "summary"}.json`
-      : `bilibili-summaries-${entries.length}.json`;
+    a.download =
+      entries.length === 1
+        ? `${entries[0].title || "summary"}.json`
+        : `bilibili-summaries-${entries.length}.json`;
     a.click();
     URL.revokeObjectURL(url);
     showToast(`已导出 ${entries.length} 条记录`);
@@ -46,29 +53,53 @@ export default function HistoryPanel({ history, onBack, onDelete, showToast }: P
 
   const handleDeleteSelected = () => {
     if (selected.size === 0) return;
-    if (!window.confirm(`确定要删除选中的 ${selected.size} 条记录吗？此操作不可撤销。`)) return;
+    if (
+      !window.confirm(
+        `确定要删除选中的 ${selected.size} 条记录吗？此操作不可撤销。`,
+      )
+    )
+      return;
     onDelete(Array.from(selected));
     setSelected(new Set());
     setShowCheckboxes(false);
-    showToast(`已删除 ${selected.size} 条记录`);
   };
 
   const handleSeek = (timestamp: number) => {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs[0]?.id) {
-        chrome.tabs.sendMessage(tabs[0].id, {
-          type: "SEEK_VIDEO",
-          payload: { time: timestamp },
-        }).catch(() => {});
-      }
-    });
+    if (!viewing) return;
+    chrome.runtime
+      .sendMessage({
+        type: "SEEK",
+        video: {
+          bvid: viewing.bvid,
+          cid: viewing.cid,
+          page: viewing.page || 1,
+        },
+        time: timestamp,
+      })
+      .then((r) => {
+        if (r?.error) showToast(r.error);
+      })
+      .catch(() => showToast("跳转失败"));
   };
 
   // Viewing detail
   if (viewing) {
+    let readable = true;
+    try {
+      validateChunk(viewing.result, 0, Number.MAX_SAFE_INTEGER);
+    } catch {
+      readable = false;
+    }
     return (
       <div className="animate-slide-up">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            marginBottom: 12,
+          }}
+        >
           <button
             onClick={() => setViewing(null)}
             style={{
@@ -83,7 +114,7 @@ export default function HistoryPanel({ history, onBack, onDelete, showToast }: P
             &#8592; 返回
           </button>
           <a
-            href={`https://www.bilibili.com/video/${viewing.bvid}`}
+            href={`https://www.bilibili.com/video/${viewing.bvid}/?p=${viewing.page || 1}`}
             target="_blank"
             rel="noopener noreferrer"
             style={{
@@ -99,7 +130,20 @@ export default function HistoryPanel({ history, onBack, onDelete, showToast }: P
             {new Date(viewing.timestamp).toLocaleString("zh-CN")}
           </span>
         </div>
-        <SummaryView result={viewing.result} onSeek={handleSeek} showToast={showToast} />
+        {readable ? (
+          <SummaryView
+            result={viewing.result}
+            onSeek={handleSeek}
+            showToast={showToast}
+          />
+        ) : (
+          <div role="alert">
+            <p>旧记录结构不完整，无法展示。原始记录仍可导出。</p>
+            <button onClick={() => handleExport([viewing])}>
+              导出原始记录
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -107,7 +151,14 @@ export default function HistoryPanel({ history, onBack, onDelete, showToast }: P
   return (
     <div className="animate-slide-up">
       {/* Header */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          marginBottom: 14,
+        }}
+      >
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <button
             onClick={onBack}
@@ -122,7 +173,9 @@ export default function HistoryPanel({ history, onBack, onDelete, showToast }: P
           >
             &#8592; 返回
           </button>
-          <h3 style={{ fontSize: 14, fontWeight: 600 }}>历史记录 ({history.length}/500)</h3>
+          <h3 style={{ fontSize: 14, fontWeight: 600 }}>
+            历史记录 ({history.length}/500)
+          </h3>
         </div>
         <button
           onClick={() => {
@@ -130,7 +183,9 @@ export default function HistoryPanel({ history, onBack, onDelete, showToast }: P
             setSelected(new Set());
           }}
           style={{
-            background: showCheckboxes ? "var(--primary-light)" : "var(--bg-secondary)",
+            background: showCheckboxes
+              ? "var(--primary-light)"
+              : "var(--bg-secondary)",
             border: "1px solid var(--border)",
             borderRadius: "var(--radius-sm)",
             padding: "4px 10px",
@@ -144,14 +199,16 @@ export default function HistoryPanel({ history, onBack, onDelete, showToast }: P
 
       {/* Batch actions */}
       {showCheckboxes && (
-        <div style={{
-          display: "flex",
-          gap: 6,
-          marginBottom: 10,
-          padding: "8px 10px",
-          background: "var(--bg-secondary)",
-          borderRadius: "var(--radius-sm)",
-        }}>
+        <div
+          style={{
+            display: "flex",
+            gap: 6,
+            marginBottom: 10,
+            padding: "8px 10px",
+            background: "var(--bg-secondary)",
+            borderRadius: "var(--radius-sm)",
+          }}
+        >
           <button
             onClick={toggleAll}
             style={{
@@ -223,7 +280,13 @@ export default function HistoryPanel({ history, onBack, onDelete, showToast }: P
 
       {/* History list */}
       {history.length === 0 ? (
-        <div style={{ textAlign: "center", padding: "40px 0", color: "var(--text-muted)" }}>
+        <div
+          style={{
+            textAlign: "center",
+            padding: "40px 0",
+            color: "var(--text-muted)",
+          }}
+        >
           <p>暂无历史记录</p>
         </div>
       ) : (
@@ -260,29 +323,46 @@ export default function HistoryPanel({ history, onBack, onDelete, showToast }: P
                 />
               )}
               <div style={{ flex: 1, minWidth: 0 }}>
-                <p style={{
-                  fontSize: 13,
-                  fontWeight: 500,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 4,
-                }}>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{entry.title}</span>
+                <p
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 500,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                  }}
+                >
+                  <span
+                    style={{ overflow: "hidden", textOverflow: "ellipsis" }}
+                  >
+                    {entry.title}
+                  </span>
                   <a
-                    href={`https://www.bilibili.com/video/${entry.bvid}`}
+                    href={`https://www.bilibili.com/video/${entry.bvid}/?p=${entry.page || 1}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={(e) => e.stopPropagation()}
-                    style={{ color: "var(--primary)", fontSize: 12, flexShrink: 0, textDecoration: "none" }}
+                    style={{
+                      color: "var(--primary)",
+                      fontSize: 12,
+                      flexShrink: 0,
+                      textDecoration: "none",
+                    }}
                     title="在 Bilibili 打开"
                   >
                     &#128279;
                   </a>
                 </p>
-                <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+                <p
+                  style={{
+                    fontSize: 11,
+                    color: "var(--text-muted)",
+                    marginTop: 2,
+                  }}
+                >
                   {entry.author && `${entry.author} · `}
                   {entry.page > 1 && `P${entry.page} · `}
                   {new Date(entry.timestamp).toLocaleString("zh-CN")}

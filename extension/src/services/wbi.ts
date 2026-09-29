@@ -1,8 +1,8 @@
 const MIXIN_KEY_ENC_TABLE = [
-  46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
-  27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 37, 12, 52, 56, 31,
-  39, 11, 41, 33, 22, 4, 1, 40, 45, 20, 6, 37, 54, 47, 34, 44,
-  17, 24, 13, 48, 16, 50, 21, 55, 36, 7, 30, 26,
+  46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
+  33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61,
+  26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36,
+  20, 34, 44, 52,
 ];
 
 const BROWSER_HEADERS: Record<string, string> = {
@@ -19,7 +19,10 @@ let wbiKeyExpiry = 0;
 // --- Pure JS MD5 implementation ---
 function md5(message: string): string {
   function md5cycle(x: number[], k: number[]) {
-    let a = x[0], b = x[1], c = x[2], d = x[3];
+    let a = x[0],
+      b = x[1],
+      c = x[2],
+      d = x[3];
     a = ff(a, b, c, d, k[0], 7, -680876936);
     d = ff(d, a, b, c, k[1], 12, -389564586);
     c = ff(c, d, a, b, k[2], 17, 606105819);
@@ -89,20 +92,59 @@ function md5(message: string): string {
     x[2] = add32(c, x[2]);
     x[3] = add32(d, x[3]);
   }
-  function cmn(q: number, a: number, b: number, x: number, s: number, t: number) {
+  function cmn(
+    q: number,
+    a: number,
+    b: number,
+    x: number,
+    s: number,
+    t: number,
+  ) {
     a = add32(add32(a, q), add32(x, t));
     return add32((a << s) | (a >>> (32 - s)), b);
   }
-  function ff(a: number, b: number, c: number, d: number, x: number, s: number, t: number) {
+  function ff(
+    a: number,
+    b: number,
+    c: number,
+    d: number,
+    x: number,
+    s: number,
+    t: number,
+  ) {
     return cmn((b & c) | (~b & d), a, b, x, s, t);
   }
-  function gg(a: number, b: number, c: number, d: number, x: number, s: number, t: number) {
+  function gg(
+    a: number,
+    b: number,
+    c: number,
+    d: number,
+    x: number,
+    s: number,
+    t: number,
+  ) {
     return cmn((b & d) | (c & ~d), a, b, x, s, t);
   }
-  function hh(a: number, b: number, c: number, d: number, x: number, s: number, t: number) {
+  function hh(
+    a: number,
+    b: number,
+    c: number,
+    d: number,
+    x: number,
+    s: number,
+    t: number,
+  ) {
     return cmn(b ^ c ^ d, a, b, x, s, t);
   }
-  function ii(a: number, b: number, c: number, d: number, x: number, s: number, t: number) {
+  function ii(
+    a: number,
+    b: number,
+    c: number,
+    d: number,
+    x: number,
+    s: number,
+    t: number,
+  ) {
     return cmn(c ^ (b | ~d), a, b, x, s, t);
   }
   function add32(a: number, b: number) {
@@ -123,7 +165,9 @@ function md5(message: string): string {
     const hex_chr = "0123456789abcdef";
     let s = "";
     for (let j = 0; j < 4; j++)
-      s += hex_chr.charAt((n >> (j * 8 + 4)) & 0x0f) + hex_chr.charAt((n >> (j * 8)) & 0x0f);
+      s +=
+        hex_chr.charAt((n >> (j * 8 + 4)) & 0x0f) +
+        hex_chr.charAt((n >> (j * 8)) & 0x0f);
     return s;
   }
 
@@ -132,8 +176,14 @@ function md5(message: string): string {
   for (let i = 0; i < message.length; i++) {
     let c = message.charCodeAt(i);
     if (c < 128) utf8.push(c);
-    else if (c < 2048) { utf8.push((c >> 6) | 192); utf8.push((c & 63) | 128); }
-    else { utf8.push((c >> 12) | 224); utf8.push(((c >> 6) & 63) | 128); utf8.push((c & 63) | 128); }
+    else if (c < 2048) {
+      utf8.push((c >> 6) | 192);
+      utf8.push((c & 63) | 128);
+    } else {
+      utf8.push((c >> 12) | 224);
+      utf8.push(((c >> 6) & 63) | 128);
+      utf8.push((c & 63) | 128);
+    }
   }
   const n = utf8.length;
   let s = "";
@@ -142,12 +192,16 @@ function md5(message: string): string {
   let state = [1732584193, -271733879, -1732584194, 271733878];
   let i = 0;
   const tail = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-  for (i = 0; i + 64 <= n; i += 64) md5cycle(state, md5blk(s.substring(i, i + 64)));
+  for (i = 0; i + 64 <= n; i += 64)
+    md5cycle(state, md5blk(s.substring(i, i + 64)));
   s = s.substring(i);
   let tl = s.length;
-  for (i = 0; i < tl; i++) tail[i >> 2] |= s.charCodeAt(i) << ((i % 4) << 3);
-  tail[i >> 2] |= 0x80 << ((i % 4) << 3);
-  if (i > 55) { md5cycle(state, tail); for (i = 0; i < 16; i++) tail[i] = 0; }
+  for (i = 0; i < tl; i++) tail[i >> 2] |= s.charCodeAt(i) << (i % 4 << 3);
+  tail[i >> 2] |= 0x80 << (i % 4 << 3);
+  if (i > 55) {
+    md5cycle(state, tail);
+    for (i = 0; i < 16; i++) tail[i] = 0;
+  }
   tail[14] = n * 8;
   md5cycle(state, tail);
   return rhex(state[0]) + rhex(state[1]) + rhex(state[2]) + rhex(state[3]);
@@ -167,12 +221,13 @@ export function getMixinKey(imgKey: string, subKey: string): string {
 export function signWbi(
   params: Record<string, string | number>,
   imgKey: string,
-  subKey: string
+  subKey: string,
 ): Record<string, string | number> {
   const mixinKey = getMixinKey(imgKey, subKey);
 
-  const sortedEntries = Object.entries(params)
-    .map(([k, v]) => [k, String(v)] as [string, string])
+  const wts = Math.floor(Date.now() / 1000);
+  const sortedEntries = Object.entries({ ...params, wts })
+    .map(([k, v]) => [k, String(v).replace(/[!'()*]/g, "")] as [string, string])
     .sort((a, b) => a[0].localeCompare(b[0]));
 
   const query = sortedEntries
@@ -181,19 +236,21 @@ export function signWbi(
 
   const toSign = query + mixinKey;
   const wRid = md5(toSign);
-  const wts = Math.floor(Date.now() / 1000);
-
-  return { ...params, w_rid: wRid, wts };
+  return { ...Object.fromEntries(sortedEntries), w_rid: wRid, wts };
 }
 
-export async function getWbiKeys(): Promise<[string, string]> {
+export async function getWbiKeys(
+  signal?: AbortSignal,
+): Promise<[string, string]> {
   const now = Date.now() / 1000;
   if (wbiKeyCache && now < wbiKeyExpiry) {
     return [wbiKeyCache.imgKey, wbiKeyCache.subKey];
   }
 
   const resp = await fetch("https://api.bilibili.com/x/web-interface/nav", {
-    headers: BROWSER_HEADERS,
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(15000)])
+      : AbortSignal.timeout(15000),
     credentials: "include",
   });
   if (!resp.ok) throw new Error(`WBI nav API failed: ${resp.status}`);

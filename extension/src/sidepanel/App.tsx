@@ -1,425 +1,393 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import type { VideoMetadata } from "../shared/types/video";
-import type { SummaryResult, HistoryEntry } from "../shared/types/api";
+import type { SummaryTask } from "../shared/types/task";
+import { videoKey, isActive, matchesTask } from "../shared/types/task";
 import type { ExtensionSettings } from "../shared/types/settings";
+import type { HistoryEntry } from "../shared/types/api";
 import SummaryView from "./components/SummaryView";
 import SettingsPanel from "./components/SettingsPanel";
 import HistoryPanel from "./components/HistoryPanel";
 
-type View = "summary" | "settings" | "idle" | "loading" | "error" | "history";
+export async function rpc<T = any>(message: object): Promise<T> {
+  const result = await chrome.runtime.sendMessage(message);
+  if (result?.error) throw new Error(result.error);
+  return result;
+}
+const labels: Record<SummaryTask["status"], string> = {
+  queued: "排队中",
+  fetching: "获取字幕",
+  chunking: "分块总结",
+  merging: "合并摘要",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  interrupted: "已中断",
+};
+const button: React.CSSProperties = {
+  padding: "8px 14px",
+  border: "1px solid var(--border)",
+  borderRadius: 8,
+  background: "var(--bg-secondary)",
+  color: "var(--text)",
+  cursor: "pointer",
+};
+function download(value: unknown, name: string) {
+  const url = URL.createObjectURL(
+    new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }),
+  );
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 export default function App() {
-  const [view, setView] = useState<View>("idle");
-  const [video, setVideo] = useState<VideoMetadata | null>(null);
-  const [result, setResult] = useState<SummaryResult | null>(null);
-  const [error, setError] = useState<string>("");
-  const [settings, setSettings] = useState<ExtensionSettings | null>(null);
-  const [toast, setToast] = useState<string>("");
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
-
+  const [video, setVideo] = useState<VideoMetadata | null>(null),
+    [task, setTask] = useState<SummaryTask | null>(null);
+  const [settings, setSettings] = useState<ExtensionSettings | null>(null),
+    [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [view, setView] = useState<"summary" | "settings" | "history">(
+    "summary",
+  );
+  const [error, setError] = useState(""),
+    [toast, setToast] = useState(""),
+    [busy, setBusy] = useState(false);
+  const current = useRef<VideoMetadata | null>(null),
+    epoch = useRef(0),
+    alive = useRef(true),
+    busyRef = useRef(false);
+  const showToast = useCallback((s: string) => {
+    setToast(s);
+  }, []);
   useEffect(() => {
-    chrome.runtime.sendMessage({ type: "GET_SETTINGS" }, (s) => {
-      if (chrome.runtime.lastError) return;
-      if (s) setSettings(s as ExtensionSettings);
-    });
-
-    chrome.runtime.sendMessage({ type: "GET_CURRENT_VIDEO" }, (v) => {
-      if (chrome.runtime.lastError) return;
-      if (v) {
-        const currentVideo = v as VideoMetadata;
-        setVideo(currentVideo);
-
-        // Restore saved summary only if it belongs to the current video
-        chrome.storage.local.get(["lastSummary", "history"], (data) => {
-          if (chrome.runtime.lastError) return;
-          if (data.lastSummary
-              && (data.lastSummary as SummaryResult).bvid === currentVideo.bvid
-              && (data.lastSummary as SummaryResult).title === currentVideo.title) {
-            setResult(data.lastSummary as SummaryResult);
-            setView("summary");
-          }
-          if (data.history) {
-            setHistory(data.history as HistoryEntry[]);
-          }
-
-          // Check for pending result from a background summarization
-          chrome.runtime.sendMessage(
-            { type: "GET_PENDING_RESULT", bvid: currentVideo.bvid, page: currentVideo.page || 1 },
-            (pending: { data?: SummaryResult } | null | undefined) => {
-              if (chrome.runtime.lastError || !pending?.data) return;
-              const d = pending.data;
-              if ((d as unknown as Record<string, unknown>)._error) return; // skip error results
-              setResult(d);
-              setView("summary");
-              // Refresh history
-              chrome.storage.local.get("history", (hd) => {
-                if (hd.history) setHistory(hd.history as HistoryEntry[]);
-              });
-            }
-          );
-        });
-      } else {
-        // No current video, just load history
-        chrome.storage.local.get("history", (data) => {
-          if (chrome.runtime.lastError) return;
-          if (data.history) {
-            setHistory(data.history as HistoryEntry[]);
-          }
-        });
-      }
-    });
-
-    const listener = (message: unknown) => {
-      const msg = message as Record<string, unknown>;
-      if (msg.type === "VIDEO_UPDATED") {
-        setVideo(msg.payload as VideoMetadata);
-        setResult(null);
-        setView("idle");
-        setError("");
-      }
-      if (msg.type === "VIDEO_CLEARED") {
-        setVideo(null);
-        setResult(null);
-        setView("idle");
-        setError("");
-      }
-      if (msg.type === "SUMMARY_READY") {
-        setResult(msg.payload as SummaryResult);
-        setView("summary");
-        // Refresh history
-        chrome.storage.local.get("history", (data) => {
-          if (data.history) setHistory(data.history as HistoryEntry[]);
-        });
-      }
+    if (!toast) return;
+    const id = setTimeout(() => setToast(""), 3500);
+    return () => clearTimeout(id);
+  }, [toast]);
+  const loadHistory = useCallback(async () => {
+    const r = await rpc<{ history: HistoryEntry[] }>({ type: "GET_HISTORY" });
+    if (alive.current) setHistory(r.history);
+  }, []);
+  useEffect(() => {
+    alive.current = true;
+    let timer: ReturnType<typeof setTimeout>;
+    rpc<ExtensionSettings>({ type: "GET_SETTINGS" })
+      .then((s) => {
+        if (alive.current) setSettings(s);
+      })
+      .catch((e) => setError(e.message));
+    loadHistory().catch((e) => setError(e.message));
+    const navigate = () => {
+      epoch.current++;
+      current.current = null;
+      setVideo(null);
+      setTask(null);
+      setError("");
     };
-    chrome.runtime.onMessage.addListener(listener);
-    return () => chrome.runtime.onMessage.removeListener(listener);
-  }, []);
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(""), 2000);
-  }, []);
-
-  const handleSummarize = useCallback(async (force?: boolean) => {
-    if (!video) {
-      setError("请先打开一个 Bilibili 视频页面");
-      setView("error");
-      return;
-    }
-
-    setView("loading");
-    setError("");
-
-    chrome.runtime.sendMessage(
-      { type: "SUMMARIZE", bvid: video.bvid, cid: video.cid, page: video.page || 1, title: video.title, force: !!force },
-      (response: { data?: SummaryResult; error?: string } | undefined) => {
-        if (chrome.runtime.lastError) {
-          // Channel closed (user navigated away) — result will arrive via SUMMARY_READY / pendingResult
-          console.log("[Bilibili Summarizer] sendResponse failed, waiting for background result");
+    window.addEventListener("bili-summarizer-video-changed", navigate);
+    const poll = async () => {
+      const token = epoch.current;
+      try {
+        const c = (await chrome.runtime.sendMessage({
+          type: "GET_CONTEXT",
+        })) as {
+          video: VideoMetadata | null;
+          task: SummaryTask | null;
+          error?: string;
+        };
+        if (!alive.current || token !== epoch.current) return;
+        if (!c) throw new Error("后台暂时不可用");
+        if (!c.video) {
+          current.current = null;
+          setVideo(null);
+          setTask(null);
+          if (c.error) setError(c.error);
           return;
         }
-        if (!response) {
-          // Same: channel closed before response
-          console.log("[Bilibili Summarizer] No response, waiting for background result");
-          return;
+        if (
+          !current.current ||
+          videoKey(current.current) !== videoKey(c.video)
+        ) {
+          epoch.current++;
+          setError("");
         }
-        if (response.error) {
-          setError(response.error);
-          setView("error");
-        } else if (response.data) {
-          setResult(response.data);
-          setView("summary");
-          // Background already saved to history, refresh local state
-          chrome.storage.local.get("history", (data) => {
-            if (data.history) setHistory(data.history as HistoryEntry[]);
-          });
-        }
-      }
-    );
-  }, [video]);
-
-  // Safety net: when in loading state, listen for SUMMARY_READY and poll for pending results
-  useEffect(() => {
-    if (view !== "loading" || !video) return;
-
-    // Listen for background SUMMARY_READY message
-    const listener = (message: unknown) => {
-      const msg = message as Record<string, unknown>;
-      if (msg.type === "SUMMARY_READY" && msg.payload) {
-        setResult(msg.payload as SummaryResult);
-        setView("summary");
-        chrome.storage.local.get("history", (data) => {
-          if (data.history) setHistory(data.history as HistoryEntry[]);
-        });
+        current.current = c.video;
+        setVideo(c.video);
+        if (!busyRef.current)
+          setTask(matchesTask(c.video, c.task) ? c.task : null);
+      } catch (e) {
+        if (alive.current && token === epoch.current)
+          setError(e instanceof Error ? e.message : "后台连接失败");
+      } finally {
+        if (alive.current) timer = setTimeout(poll, 1000);
       }
     };
-    chrome.runtime.onMessage.addListener(listener);
-
-    // Poll for pendingResult fallback (in case SUMMARY_READY also fails)
-    const timer = setInterval(() => {
-      chrome.runtime.sendMessage(
-        { type: "GET_PENDING_RESULT", bvid: video.bvid, page: video.page || 1 },
-        (response: { data?: SummaryResult } | null | undefined) => {
-          if (chrome.runtime.lastError || !response?.data) return;
-          const data = response.data;
-          // Check if it's an error result
-          if ((data as unknown as Record<string, unknown>)._error) {
-            setError((data as unknown as Record<string, unknown>)._error as string);
-            setView("error");
-          } else {
-            setResult(data);
-            setView("summary");
-            chrome.storage.local.get("history", (d) => {
-              if (d.history) setHistory(d.history as HistoryEntry[]);
-            });
-          }
-        }
-      );
-    }, 2000);
-
+    void poll();
     return () => {
-      chrome.runtime.onMessage.removeListener(listener);
-      clearInterval(timer);
+      alive.current = false;
+      epoch.current++;
+      clearTimeout(timer);
+      window.removeEventListener("bili-summarizer-video-changed", navigate);
     };
-  }, [view, video]);
-
-  const handleSeek = useCallback((timestamp: number) => {
-    // Try direct video access first (works in floating panel)
-    const video = document.querySelector("video");
-    if (video) {
-      video.currentTime = timestamp;
-      video.play().catch(() => {});
-      return;
+  }, [loadHistory]);
+  useEffect(() => {
+    if (task?.status === "completed") void loadHistory().catch(() => {});
+  }, [task?.id, task?.status, loadHistory]);
+  const act = async (type: string, force = false) => {
+    if (!video || busy) return;
+    const token = epoch.current,
+      key = videoKey(video);
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const r = await rpc({ type, id: task?.id, videoKey: key, force });
+      if (
+        alive.current &&
+        token === epoch.current &&
+        current.current &&
+        videoKey(current.current) === key &&
+        r.task
+      )
+        setTask(r.task);
+    } catch (e) {
+      if (alive.current && token === epoch.current)
+        setError(e instanceof Error ? e.message : "操作失败");
+    } finally {
+      busyRef.current = false;
+      if (alive.current) setBusy(false);
     }
-
-    // Fallback: send message to content script (works in side panel)
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs[0]?.id) {
-        chrome.tabs.sendMessage(tabs[0].id, {
-          type: "SEEK_VIDEO",
-          payload: { time: timestamp },
-        }).catch(() => {});
-      }
-    });
-  }, []);
-
-  const handleDeleteHistory = useCallback((ids: string[]) => {
-    setHistory((prev) => {
-      const next = prev.filter((h) => !ids.includes(h.id));
-      chrome.storage.local.set({ history: next });
-      return next;
-    });
-  }, []);
-
-  if (!settings) {
+  };
+  const seek = (time: number) => {
+    if (video)
+      void rpc({ type: "SEEK", video, time }).catch((e) =>
+        showToast(e.message),
+      );
+  };
+  if (!settings)
     return (
-      <div style={{ textAlign: "center", padding: "60px 0", color: "var(--text-secondary)" }}>
-        <div className="animate-spin" style={{ fontSize: 24, marginBottom: 12 }}>&#8635;</div>
-        <p>加载中...</p>
+      <div>
+        <p>{error || "加载设置…"}</p>
+        {error && (
+          <button
+            style={button}
+            onClick={() =>
+              rpc<ExtensionSettings>({ type: "GET_SETTINGS" })
+                .then(setSettings)
+                .catch((e) => setError(e.message))
+            }
+          >
+            重试
+          </button>
+        )}
       </div>
     );
-  }
-
+  const selected = matchesTask(video, task) ? task : null;
   return (
     <div className="animate-fade-in">
-      {/* Header */}
-      <div style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        marginBottom: 16,
-        paddingBottom: 12,
-        borderBottom: "1px solid var(--border)",
-      }}>
-        <h1 style={{ fontSize: 16, fontWeight: 600, color: "var(--text)" }}>
-          {video ? video.title : "Bilibili Summarizer"}
-        </h1>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button
-            onClick={() => setView(view === "history" ? "idle" : "history")}
-            style={{
-              background: view === "history" ? "var(--primary-light)" : "var(--bg-secondary)",
-              border: "1px solid var(--border)",
-              borderRadius: "var(--radius-sm)",
-              padding: "6px 10px",
-              fontSize: 14,
-              color: view === "history" ? "var(--primary)" : "var(--text-secondary)",
-            }}
-            title="历史记录"
-          >
-            &#128214;
-          </button>
-          <button
-            onClick={() => setView(view === "settings" ? "idle" : "settings")}
-            style={{
-              background: view === "settings" ? "var(--primary-light)" : "var(--bg-secondary)",
-              border: "1px solid var(--border)",
-              borderRadius: "var(--radius-sm)",
-              padding: "6px 10px",
-              fontSize: 14,
-              color: view === "settings" ? "var(--primary)" : "var(--text-secondary)",
-            }}
-            title="设置"
-          >
-            &#9881;
-          </button>
-          {view === "summary" && (
-            <button
-              onClick={() => handleSummarize(true)}
-              style={{
-                background: "var(--primary)",
-                border: "none",
-                borderRadius: "var(--radius-sm)",
-                padding: "6px 14px",
-                color: "#fff",
-                fontSize: 13,
-                fontWeight: 500,
-              }}
-            >
-              &#8635; 重新总结
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Video Info Card */}
-      {video && view !== "settings" && view !== "history" && (
-        <div style={{
-          background: "var(--bg-secondary)",
-          borderRadius: "var(--radius-md)",
-          padding: "10px 14px",
-          marginBottom: 16,
+      <header
+        style={{
           display: "flex",
+          gap: 8,
           alignItems: "center",
-          gap: 12,
-        }}>
-          {video.coverUrl && (
-            <img
-              src={video.coverUrl}
-              alt=""
-              style={{
-                width: 80,
-                height: 50,
-                borderRadius: "var(--radius-sm)",
-                objectFit: "cover",
-              }}
-            />
-          )}
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <p style={{ fontSize: 13, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {video.title}
-            </p>
-            <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-              {video.author && `${video.author} · `}
-              {video.duration > 0 && `${Math.floor(video.duration / 60)}:${String(video.duration % 60).padStart(2, "0")}`}
-            </p>
-          </div>
-        </div>
+          marginBottom: 16,
+        }}
+      >
+        <strong style={{ flex: 1 }}>
+          {video?.title || "Bilibili Summarizer"}
+        </strong>
+        <button style={button} onClick={() => setView("summary")}>
+          摘要
+        </button>
+        <button
+          style={button}
+          onClick={() => {
+            setView("history");
+            void loadHistory().catch((e) => setError(e.message));
+          }}
+        >
+          历史
+        </button>
+        <button style={button} onClick={() => setView("settings")}>
+          设置
+        </button>
+      </header>
+      {error && (
+        <p
+          role="alert"
+          style={{ color: "var(--error)", whiteSpace: "pre-wrap" }}
+        >
+          {error}
+        </p>
       )}
-
-      {/* History Panel */}
-      {view === "history" && (
-        <HistoryPanel
-          history={history}
-          onBack={() => setView("idle")}
-          onDelete={handleDeleteHistory}
-          showToast={showToast}
-        />
-      )}
-
-      {/* Settings Panel */}
       {view === "settings" && (
         <SettingsPanel
           settings={settings}
           showToast={showToast}
-          onSave={(s) => {
-            setSettings(s);
-            chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", payload: s });
-            setView("idle");
-            showToast("设置已保存");
+          onSave={async (s) => {
+            try {
+              await rpc({ type: "SAVE_SETTINGS", payload: s });
+              setSettings(s);
+              setView("summary");
+              showToast("设置已保存");
+              setError("");
+            } catch (e) {
+              setError(e instanceof Error ? e.message : "保存失败");
+            }
           }}
         />
       )}
-
-      {/* Idle State */}
-      {view === "idle" && !video && (
-        <div style={{ textAlign: "center", padding: "40px 0" }} className="animate-slide-up">
-          <div style={{ fontSize: 48, marginBottom: 16 }}>&#127909;</div>
-          <p style={{ color: "var(--text-secondary)", marginBottom: 8 }}>
-            请打开一个 Bilibili 视频页面
-          </p>
-          <p style={{ color: "var(--text-muted)", fontSize: 12 }}>
-            支持带有 CC 字幕或 AI 字幕的视频
-          </p>
+      {view === "history" && (
+        <HistoryPanel
+          history={history}
+          onBack={() => setView("summary")}
+          showToast={showToast}
+          onDelete={async (ids) => {
+            try {
+              await rpc({ type: "DELETE_HISTORY", ids });
+              await loadHistory();
+              showToast("已删除");
+            } catch (e) {
+              showToast(e instanceof Error ? e.message : "删除失败");
+            }
+          }}
+        />
+      )}
+      {view === "summary" && (
+        <>
+          {!video ? (
+            <p>请打开带有 CC 或 AI 字幕的 Bilibili 视频。</p>
+          ) : (
+            <>
+              <p style={{ color: "var(--text-muted)", marginBottom: 12 }}>
+                {video.author} · P{video.page} ·{" "}
+                {Math.floor(video.duration / 60)} 分钟
+              </p>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  marginBottom: 16,
+                }}
+              >
+                <button
+                  style={{
+                    ...button,
+                    background: "var(--primary)",
+                    color: "#fff",
+                  }}
+                  disabled={busy || (!!selected && isActive(selected.status))}
+                  onClick={() => act("START_TASK", !!selected)}
+                >
+                  {" "}
+                  {selected ? "重新总结" : "开始总结"}{" "}
+                </button>
+                {selected && isActive(selected.status) && (
+                  <button
+                    style={button}
+                    disabled={busy}
+                    onClick={() => act("CANCEL_TASK")}
+                  >
+                    取消任务
+                  </button>
+                )}
+                {selected &&
+                  ["failed", "cancelled", "interrupted"].includes(
+                    selected.status,
+                  ) && (
+                    <button
+                      style={button}
+                      disabled={busy}
+                      onClick={() => act("RESUME_TASK")}
+                    >
+                      {selected.storageError && selected.result
+                        ? "重试保存"
+                        : "恢复任务"}
+                    </button>
+                  )}
+              </div>
+              {selected && (
+                <section
+                  aria-live="polite"
+                  style={{
+                    padding: 12,
+                    background: "var(--bg-secondary)",
+                    borderRadius: 8,
+                    marginBottom: 16,
+                  }}
+                >
+                  <strong>{labels[selected.status]}</strong>
+                  {selected.fromCache ? (
+                    <p>使用已保存摘要，本次未调用模型。</p>
+                  ) : (
+                    <p>
+                      分块 {selected.chunks.length}/
+                      {selected.totalChunks || "待获取"} · 已调用{" "}
+                      {selected.calls} 次 · 预计至少{" "}
+                      {selected.status === "completed"
+                        ? selected.calls
+                        : selected.estimatedCalls || 1}{" "}
+                      次
+                    </p>
+                  )}
+                  <p>
+                    已报告 token：输入 {selected.inputTokens} / 输出{" "}
+                    {selected.outputTokens}（部分接口不报告）
+                  </p>
+                  <p>
+                    已覆盖至 {Math.floor(selected.coveredUntil / 60)}:
+                    {String(Math.floor(selected.coveredUntil % 60)).padStart(
+                      2,
+                      "0",
+                    )}
+                  </p>
+                  {isActive(selected.status) && (
+                    <p>关闭面板或切换视频后继续。取消前的调用可能已计费。</p>
+                  )}
+                  {selected.error && (
+                    <p role="alert" style={{ color: "var(--error)" }}>
+                      {selected.error}
+                    </p>
+                  )}
+                  {(selected.result || selected.chunks.length > 0) && (
+                    <button
+                      style={button}
+                      onClick={() =>
+                        download(
+                          selected.result || {
+                            video: selected.video,
+                            status: selected.status,
+                            complete: false,
+                            coveredUntil: selected.coveredUntil,
+                            chunks: selected.chunks,
+                          },
+                          `${video.bvid}-P${video.page}.json`,
+                        )
+                      }
+                    >
+                      导出{selected.result ? "结果" : "未完成章节"}
+                    </button>
+                  )}
+                </section>
+              )}
+              {selected?.result && (
+                <SummaryView
+                  result={selected.result}
+                  onSeek={seek}
+                  showToast={showToast}
+                />
+              )}
+            </>
+          )}
+        </>
+      )}
+      {toast && (
+        <div role="status" className="toast">
+          {toast}
         </div>
       )}
-
-      {/* Idle State with video */}
-      {view === "idle" && video && (
-        <div style={{ textAlign: "center", padding: "24px 0" }} className="animate-slide-up">
-          <button
-            onClick={() => handleSummarize()}
-            style={{
-              padding: "12px 36px",
-              background: "linear-gradient(135deg, var(--primary), #fc8b9f)",
-              border: "none",
-              borderRadius: "var(--radius-lg)",
-              color: "#fff",
-              fontSize: 16,
-              fontWeight: 600,
-              boxShadow: "0 4px 16px rgba(251, 114, 153, 0.3)",
-            }}
-          >
-            &#128221; 开始总结
-          </button>
-        </div>
-      )}
-
-      {/* Loading State */}
-      {view === "loading" && (
-        <div style={{ textAlign: "center", padding: "48px 0" }} className="animate-fade-in">
-          <div className="animate-spin" style={{ fontSize: 36, marginBottom: 16, color: "var(--primary)" }}>
-            &#8635;
-          </div>
-          <p style={{ color: "var(--text-secondary)", fontWeight: 500 }}>
-            正在获取字幕并生成总结...
-          </p>
-          <p style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 8 }}>
-            这可能需要 30-60 秒
-          </p>
-        </div>
-      )}
-
-      {/* Error State */}
-      {view === "error" && (
-        <div style={{ textAlign: "center", padding: "32px 0" }} className="animate-slide-up">
-          <div style={{ fontSize: 36, marginBottom: 12 }}>&#10060;</div>
-          <p style={{ color: "var(--error)", marginBottom: 16, fontSize: 13 }}>{error}</p>
-          <button
-            onClick={() => handleSummarize()}
-            style={{
-              padding: "8px 24px",
-              background: "var(--primary)",
-              border: "none",
-              borderRadius: "var(--radius-md)",
-              color: "#fff",
-              fontSize: 14,
-              fontWeight: 500,
-            }}
-          >
-            重试
-          </button>
-        </div>
-      )}
-
-      {/* Summary View */}
-      {view === "summary" && result && (
-        <SummaryView result={result} onSeek={handleSeek} showToast={showToast} />
-      )}
-
-      {/* Toast */}
-      {toast && <div className="toast">{toast}</div>}
     </div>
   );
 }

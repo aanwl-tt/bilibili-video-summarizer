@@ -10,6 +10,7 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: {
+        permissions: resolve(__dirname, "permissions.html"),
         background: resolve(__dirname, "src/background/index.ts"),
         content: resolve(__dirname, "src/content/index.ts"),
         sidepanel: resolve(__dirname, "src/sidepanel/index.html"),
@@ -22,6 +23,6 @@ export default defineConfig({
       },
     },
     target: "es2020",
-    minify: false,
+    minify: "esbuild",
   },
 });

@@ -1,0 +1,72 @@
+import type { ExtensionSettings } from "../shared/types/settings";
+import type { TaskConfig } from "../shared/types/task";
+import { BUILTIN_PROVIDERS } from "../shared/constants/providers";
+
+export const defaults: ExtensionSettings = {
+  activeProvider: "claude",
+  activeModel: "claude-sonnet-4-6",
+  defaultDepth: "full_notes",
+  customProviders: [],
+  autoSummarize: false,
+  providers: Object.fromEntries(
+    BUILTIN_PROVIDERS.map((p) => [
+      p.name,
+      {
+        apiKey: "",
+        defaultModel: p.models[0] || "",
+        enabled: p.name === "claude",
+        chunkChars: 12000,
+        maxTokens: 4096,
+      },
+    ]),
+  ),
+};
+export async function getSettings(): Promise<ExtensionSettings> {
+  const { settings } = await chrome.storage.local.get("settings");
+  return {
+    ...defaults,
+    ...settings,
+    providers: { ...defaults.providers, ...settings?.providers },
+  };
+}
+export function snapshot(s: ExtensionSettings): TaskConfig {
+  const p = s.providers[s.activeProvider];
+  if (!p || !s.activeModel.trim()) throw new Error("请先配置提供商和模型");
+  const custom = s.customProviders.find((p) => p.name === s.activeProvider);
+  const urls: Record<string, string> = {
+    claude: "https://api.anthropic.com",
+    openai: "https://api.openai.com/v1",
+    deepseek: "https://api.deepseek.com/v1",
+    ollama: "http://localhost:11434",
+  };
+  const baseUrl = (p.baseUrl || urls[s.activeProvider] || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const url = new URL(baseUrl);
+  if (
+    !["https:", "http:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  )
+    throw new Error("接口地址必须是无凭据、无查询参数的 HTTP(S) URL");
+  const chunkChars = p.chunkChars ?? 12000,
+    maxTokens = p.maxTokens ?? 4096;
+  if (!Number.isInteger(chunkChars) || chunkChars < 1000 || chunkChars > 12000)
+    throw new Error("分块字符上限必须为 1000–12000");
+  if (!Number.isInteger(maxTokens) || maxTokens < 256 || maxTokens > 16000)
+    throw new Error("输出上限必须为 256–16000 tokens");
+  return {
+    provider: s.activeProvider,
+    displayName: custom?.displayName || s.activeProvider,
+    baseUrl,
+    apiFormat: custom?.apiFormat,
+    model: s.activeModel,
+    depth: s.defaultDepth,
+    chunkChars,
+    maxTokens,
+    promptVersion: 2,
+    strategyVersion: 2,
+  };
+}

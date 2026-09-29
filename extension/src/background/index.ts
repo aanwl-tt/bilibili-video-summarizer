@@ -1,319 +1,315 @@
-import type { VideoMetadata } from "../shared/types/video";
-import type { ExtensionSettings } from "../shared/types/settings";
-import type { SummaryResult, ProviderInfo, HistoryEntry } from "../shared/types/api";
-import { BUILTIN_PROVIDERS } from "../shared/constants/providers";
-import { summarize } from "../services/summarizer";
+import { TaskManager } from "../services/task-manager";
+import { Repository } from "../services/storage";
+import { getSettings, snapshot } from "../services/settings";
+import { resolveVideo, parseVideoUrl } from "../services/subtitle";
 import { validateProvider } from "../services/llm";
+import { videoKey, type SummaryTask } from "../shared/types/task";
+import type { VideoMetadata } from "../shared/types/video";
 
-const DEFAULT_SETTINGS: ExtensionSettings = {
-  activeProvider: "claude",
-  activeModel: "claude-sonnet-4-6",
-  defaultDepth: "full_notes",
-  customProviders: [],
-  autoSummarize: false,
-  providers: Object.fromEntries(
-    BUILTIN_PROVIDERS.map((p) => [
-      p.name,
-      { apiKey: "", baseUrl: undefined, defaultModel: p.models[0] || "", enabled: p.name === "claude" },
-    ])
-  ),
-};
-
-// Cache for current video metadata
-let currentVideo: VideoMetadata | null = null;
-
-// Auto-summarize timer
-let autoSummarizeTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingBvid: string | null = null;
-
-// Detect tab switch / navigation → clear video if not on a Bilibili video page
-function checkActiveTab() {
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    const tab = tabs[0];
-    if (!tab?.id) return;
-    chrome.tabs.sendMessage(tab.id, { type: "TAB_CHANGED" }, (response) => {
-      if (chrome.runtime.lastError || !response?.video) {
-        currentVideo = null;
-        chrome.storage.local.remove("currentVideo");
-        chrome.runtime.sendMessage({ type: "VIDEO_CLEARED" }).catch(() => {});
-      }
-    });
+const videos = new Map<number, VideoMetadata>();
+const errors = new Map<number, string>();
+const generations = new Map<number, number>();
+const autoTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const pendingSeek = new Map<
+  number,
+  { bvid: string; page: number; time: number }
+>();
+const resolutions = new Map<
+  number,
+  { url: string; promise: Promise<VideoMetadata | null> }
+>();
+const repo = new Repository();
+const manager = new TaskManager(repo, async (config) => {
+  const s = await getSettings();
+  const p = s.providers[config.provider];
+  // Resume may use a rotated secret, but never a different endpoint/configuration.
+  if (!p) throw new Error("提供商已删除，请重新配置");
+  const check = snapshot({
+    ...s,
+    activeProvider: config.provider,
+    activeModel: config.model,
+    defaultDepth: config.depth,
   });
-}
-
-chrome.tabs.onActivated.addListener(checkActiveTab);
-chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
-  // Only trigger on full page load, not SPA URL changes.
-  // SPA navigation fires changeInfo.url before content script updates,
-  // causing checkActiveTab() to use stale metadata and race with init().
-  if (changeInfo.status === "complete") {
-    checkActiveTab();
-  }
+  if (check.baseUrl !== config.baseUrl || check.apiFormat !== config.apiFormat)
+    throw new Error("接口地址已变化，请创建新任务");
+  if (!p.apiKey && config.provider !== "ollama")
+    throw new Error("请先填写 API Key");
+  await requirePermission(config.baseUrl);
+  return p.apiKey;
 });
+const ready = (async () => {
+  const { history } = await chrome.storage.local.get("history");
+  await manager.init(history || []);
+})();
+ready.catch(() => {});
+// Extension API activity keeps streaming work alive while the panel is closed.
+// Abrupt termination is recovered from persisted checkpoints on next startup.
+setInterval(() => {
+  if (
+    [...manager.tasks.values()].some((t) =>
+      ["fetching", "chunking", "merging"].includes(t.status),
+    )
+  )
+    chrome.runtime.getPlatformInfo().catch(() => {});
+}, 20000);
 
-chrome.runtime.onMessage.addListener(
-  (message: unknown, _sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => {
-    const msg = message as Record<string, unknown>;
-
-    switch (msg.type) {
-      case "VIDEO_DETECTED":
-        currentVideo = msg.payload as VideoMetadata;
-        // Notify side panel if open
-        chrome.runtime.sendMessage({ type: "VIDEO_UPDATED", payload: currentVideo }).catch(() => {});
-        sendResponse({ ok: true });
-
-        // Auto-summarize if enabled
-        triggerAutoSummarize(currentVideo);
-        break;
-
-      case "OPEN_SUMMARIZE":
-        // Floating panel handles this via content script event
-        // Side panel can still be opened via popup
-        sendResponse({ ok: true });
-        break;
-
-      case "GET_CURRENT_VIDEO":
-        if (currentVideo) {
-          sendResponse(currentVideo);
-        } else {
-          chrome.storage.local.get("currentVideo", (result) => {
-            sendResponse(result.currentVideo || null);
-          });
-          return true;
-        }
-        break;
-
-      case "SUMMARIZE":
-        handleSummarize(msg as { type: "SUMMARIZE"; bvid: string; cid: number; page?: number; force?: boolean }, sendResponse);
-        return true; // Keep channel open for async
-
-      case "GET_SETTINGS":
-        getSettings(sendResponse);
-        return true;
-
-      case "SAVE_SETTINGS":
-        saveSettings(msg.payload as ExtensionSettings, sendResponse);
-        return true;
-
-      case "VALIDATE_PROVIDER":
-        handleValidateProvider(
-          msg.payload as { apiFormat: "openai" | "anthropic"; apiKey: string; baseUrl: string; model: string },
-          sendResponse
-        );
-        return true;
-
-      case "GET_PENDING_RESULT":
-        consumePendingResult(msg.bvid as string, (msg.page as number) || 1).then((result) => {
-          sendResponse(result ? { data: result } : null);
-        });
-        return true;
-    }
-  }
-);
-
-async function getSettings(sendResponse: (r: unknown) => void) {
-  const result = await chrome.storage.local.get("settings");
-  const settings = result.settings || DEFAULT_SETTINGS;
-  sendResponse(settings);
+function publicTask(t: SummaryTask | null) {
+  if (!t) return null;
+  const { segments, merges, ...rest } = t;
+  return rest;
 }
-
-async function saveSettings(payload: ExtensionSettings, sendResponse: (r: unknown) => void) {
-  await chrome.storage.local.set({ settings: payload });
-  sendResponse({ ok: true });
+async function requirePermission(baseUrl: string, interactive = false) {
+  const u = new URL(baseUrl);
+  if (
+    !["http:", "https:"].includes(u.protocol) ||
+    u.username ||
+    u.password ||
+    u.search ||
+    u.hash
+  )
+    throw new Error("接口地址格式无效");
+  const origin = `${u.origin}/*`;
+  if (await chrome.permissions.contains({ origins: [origin] })) return;
+  if (interactive)
+    await chrome.tabs.create({
+      url: chrome.runtime.getURL(
+        `permissions.html?origin=${encodeURIComponent(origin)}`,
+      ),
+    });
+  throw new Error(
+    interactive
+      ? "已打开域名授权页面；授权后请返回重新保存或测试。"
+      : "尚未授权接口域名，请在设置中保存配置并授权",
+  );
 }
-
-async function handleValidateProvider(
-  payload: { apiFormat: "openai" | "anthropic"; apiKey: string; baseUrl: string; model: string },
-  sendResponse: (r: unknown) => void
-) {
-  const result = await validateProvider(payload.apiFormat, {
-    apiKey: payload.apiKey,
-    baseUrl: payload.baseUrl,
-    model: payload.model,
-    maxTokens: 10,
-    temperature: 0,
+function clearVideo(tabId: number) {
+  videos.delete(tabId);
+  errors.delete(tabId);
+  const timer = autoTimers.get(tabId);
+  if (timer) clearTimeout(timer);
+  autoTimers.delete(tabId);
+}
+function refresh(tabId: number, url: string): Promise<VideoMetadata | null> {
+  const existing = resolutions.get(tabId);
+  if (existing?.url === url) return existing.promise;
+  const promise = resolveContext(tabId, url);
+  resolutions.set(tabId, { url, promise });
+  void promise.finally(() => {
+    if (resolutions.get(tabId)?.promise === promise) resolutions.delete(tabId);
   });
-  sendResponse(result);
+  return promise;
 }
-
-// ---- Pending result fallback ----
-// When sendResponse fails (panel closed, component unmounted), store result in storage.
-// UI reads this on mount / video change as a safety net.
-function pendingResultKey(bvid: string, page: number) {
-  return `pendingResult:${bvid}:${page}`;
-}
-
-async function savePendingResult(bvid: string, page: number, result: SummaryResult) {
+async function resolveContext(tabId: number, url: string) {
+  const generation = (generations.get(tabId) || 0) + 1;
+  generations.set(tabId, generation);
+  clearVideo(tabId);
   try {
-    await chrome.storage.local.set({ [pendingResultKey(bvid, page)]: result });
-  } catch {}
-}
-
-async function consumePendingResult(bvid: string, page: number): Promise<SummaryResult | null> {
-  const key = pendingResultKey(bvid, page);
-  const data = await chrome.storage.local.get(key);
-  if (data[key]) {
-    await chrome.storage.local.remove(key);
-    return data[key] as SummaryResult;
+    const video = await resolveVideo(url);
+    if (generations.get(tabId) !== generation) return null;
+    if (!video) return null;
+    videos.set(tabId, video);
+    await chrome.tabs
+      .sendMessage(tabId, { type: "VIDEO_CONTEXT", video })
+      .catch(() => {});
+    const seek = pendingSeek.get(tabId);
+    if (seek && seek.bvid === video.bvid && seek.page === video.page) {
+      pendingSeek.delete(tabId);
+      await chrome.tabs
+        .sendMessage(tabId, {
+          type: "SEEK_VIDEO",
+          payload: { time: seek.time, bvid: video.bvid, page: video.page },
+        })
+        .catch(() => {});
+    }
+    {
+      const timer = setTimeout(async () => {
+        autoTimers.delete(tabId);
+        try {
+          await ready;
+          const s = await getSettings();
+          if (
+            !s.autoSummarize ||
+            videoKey(videos.get(tabId) || { bvid: "", cid: 0 }) !==
+              videoKey(video)
+          )
+            return;
+          const p = s.providers[s.activeProvider];
+          if (!p?.apiKey && s.activeProvider !== "ollama") return;
+          await manager.start(video, snapshot(s), false, true);
+        } catch (e) {
+          errors.set(tabId, e instanceof Error ? e.message : "自动总结失败");
+        }
+      }, 5000);
+      autoTimers.set(tabId, timer);
+    }
+    return video;
+  } catch (e) {
+    if (generations.get(tabId) === generation)
+      errors.set(tabId, e instanceof Error ? e.message : "视频检测失败");
+    return null;
   }
-  return null;
 }
-
-async function handleSummarize(
-  msg: { type: "SUMMARIZE"; bvid: string; cid: number; page?: number; title?: string; force?: boolean },
-  sendResponse: (r: unknown) => void
-) {
-  const page = msg.page || 1;
-  try {
-    // Check cache first (skip if force=true)
-    if (!msg.force) {
-      const historyData = await chrome.storage.local.get("history");
-      const history: HistoryEntry[] = historyData.history || [];
-      const cached = history.find((h) => h.bvid === msg.bvid && (h.page || 1) === page);
-      if (cached) {
-        await chrome.storage.local.set({ lastSummary: cached.result });
-        sendResponse({ data: cached.result });
-        return;
+chrome.tabs.onRemoved.addListener((id) => {
+  clearVideo(id);
+  generations.delete(id);
+  pendingSeek.delete(id);
+});
+chrome.tabs.onUpdated.addListener((id, change, tab) => {
+  if (change.url) {
+    clearVideo(id);
+    generations.set(id, (generations.get(id) || 0) + 1);
+    const pending = pendingSeek.get(id);
+    if (pending) {
+      try {
+        const target = parseVideoUrl(change.url);
+        if (target?.bvid !== pending.bvid || target.page !== pending.page)
+          pendingSeek.delete(id);
+      } catch {
+        pendingSeek.delete(id);
       }
     }
-
-    const result = await chrome.storage.local.get("settings");
-    const settings: ExtensionSettings = result.settings || DEFAULT_SETTINGS;
-
-    const providerConfig = settings.providers[settings.activeProvider];
-    if (!providerConfig) {
-      sendResponse({ error: `Provider "${settings.activeProvider}" not configured` });
-      return;
+  }
+  if (change.status === "complete" && tab.url) void refresh(id, tab.url);
+});
+async function tabFor(sender: chrome.runtime.MessageSender) {
+  if (
+    sender.tab?.id !== undefined &&
+    !sender.url?.startsWith("chrome-extension://")
+  )
+    return chrome.tabs.get(sender.tab.id);
+  return (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+}
+async function context(sender: chrome.runtime.MessageSender) {
+  const tab = await tabFor(sender);
+  let video = tab?.id !== undefined ? videos.get(tab.id) || null : null;
+  if (tab?.id !== undefined && tab.url) {
+    const info = parseVideoUrl(tab.url);
+    if (!info) {
+      clearVideo(tab.id);
+      video = null;
+    } else if (!video || video.bvid !== info.bvid || video.page !== info.page)
+      video = await refresh(tab.id, tab.url);
+  }
+  const latest = await tabFor(sender);
+  if (latest?.id !== tab?.id || latest?.url !== tab?.url)
+    return { video: null, task: null };
+  return {
+    video,
+    tabId: tab?.id,
+    error: tab?.id !== undefined ? errors.get(tab.id) : undefined,
+    task: video ? publicTask(manager.latest(video)) : null,
+  };
+}
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id) return;
+  const handle = async () => {
+    await ready;
+    switch (msg.type) {
+      case "GET_CONTEXT":
+        return context(sender);
+      case "REFRESH_VIDEO": {
+        const tab = await tabFor(sender);
+        if (tab?.id !== undefined && tab.url) await refresh(tab.id, tab.url);
+        return context(sender);
+      }
+      case "VIDEO_NAVIGATED": {
+        if (sender.tab?.id !== undefined && typeof msg.url === "string") {
+          const id = sender.tab.id;
+          const tab = await chrome.tabs.get(id);
+          if (tab.url === msg.url) await refresh(id, msg.url);
+        }
+        return { ok: true };
+      }
+      case "START_TASK": {
+        const c = await context(sender);
+        if (!c.video) throw new Error(c.error || "请先打开 Bilibili 视频");
+        if (msg.videoKey !== videoKey(c.video))
+          throw new Error("视频已变化，请重新开始");
+        return {
+          task: publicTask(
+            await manager.start(
+              c.video,
+              snapshot(await getSettings()),
+              !!msg.force,
+            ),
+          ),
+        };
+      }
+      case "GET_TASK":
+        return { task: publicTask(manager.tasks.get(msg.id) || null) };
+      case "CANCEL_TASK":
+        await manager.cancel(msg.id);
+        return { ok: true };
+      case "RESUME_TASK":
+        return {
+          task: publicTask(
+            await manager.resume(msg.id, snapshot(await getSettings())),
+          ),
+        };
+      case "GET_HISTORY":
+        return { history: await repo.history() };
+      case "DELETE_HISTORY":
+        if (
+          !Array.isArray(msg.ids) ||
+          msg.ids.some((id: unknown) => typeof id !== "string")
+        )
+          throw new Error("记录标识无效");
+        await repo.deleteHistory(msg.ids);
+        return { ok: true };
+      case "GET_SETTINGS":
+        return getSettings();
+      case "SAVE_SETTINGS": {
+        const config = snapshot(msg.payload);
+        await requirePermission(config.baseUrl, true);
+        await chrome.storage.local.set({ settings: msg.payload });
+        return { ok: true };
+      }
+      case "VALIDATE_PROVIDER":
+        await requirePermission(msg.payload.baseUrl, true);
+        return validateProvider(msg.payload.apiFormat, {
+          ...msg.payload,
+          maxTokens: 32,
+          temperature: 0,
+        });
+      case "SEEK": {
+        const tab = await tabFor(sender);
+        if (tab?.id === undefined) throw new Error("没有可用标签页");
+        const target = msg.video as VideoMetadata;
+        const time = Number(msg.time);
+        if (
+          !/^BV\w+$/.test(target?.bvid) ||
+          !Number.isInteger(target.page) ||
+          target.page < 1 ||
+          !Number.isFinite(time) ||
+          time < 0
+        )
+          throw new Error("跳转目标无效");
+        const info = tab.url ? parseVideoUrl(tab.url) : null;
+        if (info?.bvid === target.bvid && info.page === target.page)
+          await chrome.tabs.sendMessage(tab.id, {
+            type: "SEEK_VIDEO",
+            payload: { time, bvid: target.bvid, page: target.page },
+          });
+        else {
+          pendingSeek.set(tab.id, {
+            bvid: target.bvid,
+            page: target.page,
+            time,
+          });
+          await chrome.tabs.update(tab.id, {
+            url: `https://www.bilibili.com/video/${target.bvid}/?p=${target.page}`,
+          });
+        }
+        return { ok: true };
+      }
+      default:
+        throw new Error("不支持的扩展消息");
     }
-
-    if (!providerConfig.apiKey && settings.activeProvider !== "ollama") {
-      sendResponse({ error: `请先在设置中填写 ${settings.activeProvider} 的 API Key` });
-      return;
-    }
-
-    // Find apiFormat for custom providers
-    const customProvider = (settings.customProviders || []).find(
-      (p: ProviderInfo) => p.name === settings.activeProvider
+  };
+  void handle()
+    .then(sendResponse)
+    .catch((e) =>
+      sendResponse({ error: e instanceof Error ? e.message : "扩展操作失败" }),
     );
-
-    const providerDisplayName = customProvider?.displayName || settings.activeProvider;
-
-    const data = await summarize({
-      bvid: msg.bvid,
-      cid: msg.cid,
-      page,
-      title: msg.title,
-      provider: settings.activeProvider,
-      providerDisplayName,
-      model: settings.activeModel,
-      apiKey: providerConfig.apiKey,
-      baseUrl: providerConfig.baseUrl,
-      apiFormat: customProvider?.apiFormat,
-    });
-
-    // Save result to storage (persists even if sidepanel is closed)
-    const entry: HistoryEntry = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      timestamp: Date.now(),
-      bvid: msg.bvid,
-      page,
-      title: msg.title || "",
-      author: "",
-      result: data,
-    };
-    const existingHistoryData = await chrome.storage.local.get("history");
-    const existingHistory: HistoryEntry[] = existingHistoryData.history || [];
-    const newHistory = [entry, ...existingHistory].slice(0, 500);
-    await chrome.storage.local.set({ lastSummary: data, history: newHistory });
-
-    // Fallback: save to pendingResult in case sendResponse fails
-    await savePendingResult(msg.bvid, page, data);
-
-    try { sendResponse({ data }); } catch {}
-    // Notify all panels
-    chrome.runtime.sendMessage({ type: "SUMMARY_READY", payload: data }).catch(() => {});
-  } catch (e) {
-    // Fallback: save error to pendingResult so UI can pick it up
-    const errorMsg = `Failed to summarize: ${e instanceof Error ? e.message : String(e)}`;
-    await savePendingResult(msg.bvid, page, { _error: errorMsg } as unknown as SummaryResult);
-    try { sendResponse({ error: errorMsg }); } catch {}
-  }
-}
-
-async function triggerAutoSummarize(video: VideoMetadata) {
-  // Clear previous timer
-  if (autoSummarizeTimer) {
-    clearTimeout(autoSummarizeTimer);
-    autoSummarizeTimer = null;
-  }
-
-  pendingBvid = video.bvid;
-
-  // Check settings
-  const result = await chrome.storage.local.get("settings");
-  const settings: ExtensionSettings = result.settings || DEFAULT_SETTINGS;
-
-  if (!settings.autoSummarize) return;
-
-  // Delay 5 seconds to avoid rapid video switches
-  autoSummarizeTimer = setTimeout(async () => {
-    // Check if still on the same video
-    if (pendingBvid !== video.bvid) return;
-
-    // Check cache
-    const historyData = await chrome.storage.local.get("history");
-    const history: HistoryEntry[] = historyData.history || [];
-    const cached = history.find((h) => h.bvid === video.bvid && (h.page || 1) === (video.page || 1));
-    if (cached) {
-      await chrome.storage.local.set({ lastSummary: cached.result });
-      return;
-    }
-
-    // Check provider config
-    const providerConfig = settings.providers[settings.activeProvider];
-    if (!providerConfig || (!providerConfig.apiKey && settings.activeProvider !== "ollama")) {
-      return; // Skip if not configured
-    }
-
-    try {
-      const customProvider = (settings.customProviders || []).find(
-        (p: ProviderInfo) => p.name === settings.activeProvider
-      );
-
-      const providerDisplayName = customProvider?.displayName || settings.activeProvider;
-
-      const data = await summarize({
-        bvid: video.bvid,
-        cid: video.cid,
-        page: video.page,
-        title: video.title,
-        provider: settings.activeProvider,
-        providerDisplayName,
-        model: settings.activeModel,
-        apiKey: providerConfig.apiKey,
-        baseUrl: providerConfig.baseUrl,
-        apiFormat: customProvider?.apiFormat,
-      });
-
-      // Save result
-      const entry: HistoryEntry = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        timestamp: Date.now(),
-        bvid: video.bvid,
-        page: video.page || 1,
-        title: video.title || "",
-        author: "",
-        result: data,
-      };
-      const newHistoryData = await chrome.storage.local.get("history");
-      const newHistory: HistoryEntry[] = newHistoryData.history || [];
-      const updatedHistory = [entry, ...newHistory].slice(0, 500);
-      await chrome.storage.local.set({ lastSummary: data, history: updatedHistory });
-
-      // Notify UI
-      chrome.runtime.sendMessage({ type: "SUMMARY_READY", payload: data }).catch(() => {});
-    } catch (e) {
-      console.error("[Bilibili Summarizer] Auto-summarize failed:", e);
-    }
-  }, 5000);
-}
+  return true;
+});

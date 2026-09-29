@@ -1,6 +1,8 @@
 import type { ProviderInfo } from "./api";
 
 export interface ProviderConfig {
+  chunkChars?: number;
+  maxTokens?: number;
   apiKey: string;
   baseUrl?: string;
   defaultModel: string;

@@ -2,194 +2,312 @@ export interface LLMMessage {
   role: "system" | "user" | "assistant";
   content: string;
 }
-
 export interface LLMConfig {
   apiKey: string;
   model: string;
   baseUrl?: string;
   maxTokens: number;
   temperature: number;
+  signal?: AbortSignal;
+  onAttempt?: () => Promise<void>;
 }
-
 export interface LLMResponse {
   content: string;
   model: string;
   usage: { input_tokens: number; output_tokens: number };
   finishReason: string;
 }
-
-// --- Claude (Anthropic Messages API) ---
-async function callClaude(messages: LLMMessage[], config: LLMConfig): Promise<LLMResponse> {
-  const systemMsg = messages.find((m) => m.role === "system");
-  const chatMessages = messages
-    .filter((m) => m.role !== "system")
-    .map((m) => ({ role: m.role, content: m.content }));
-
-  const body: Record<string, unknown> = {
-    model: config.model,
-    max_tokens: config.maxTokens,
-    messages: chatMessages,
-    temperature: config.temperature,
-  };
-  if (systemMsg) body.system = systemMsg.content;
-
-  const baseUrl = (config.baseUrl || "https://api.anthropic.com").replace(/\/+$/, "");
-  const resp = await fetch(`${baseUrl}/v1/messages`, {
-    method: "POST",
-    headers: {
-      "x-api-key": config.apiKey,
-      "anthropic-version": "2023-06-01",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(300_000),
-  });
-
-  if (!resp.ok) {
-    const err = await resp.text();
-    throw new Error(`Claude API error (${resp.status}): ${err}`);
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
   }
-
-  const data = await resp.json();
-  const textParts = (data.content || [])
-    .filter((b: { type: string }) => b.type === "text")
-    .map((b: { text: string }) => b.text);
-
-  return {
-    content: textParts.join(""),
-    model: data.model || config.model,
-    usage: {
-      input_tokens: data.usage?.input_tokens || 0,
-      output_tokens: data.usage?.output_tokens || 0,
-    },
-    finishReason: data.stop_reason || "",
-  };
 }
-
-// --- OpenAI (Chat Completions API) ---
-async function callOpenAI(messages: LLMMessage[], config: LLMConfig): Promise<LLMResponse> {
-  const baseUrl = (config.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
-  const chatMessages = messages.map((m) => ({ role: m.role, content: m.content }));
-
-  const resp = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${config.apiKey}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      model: config.model,
-      messages: chatMessages,
-      max_tokens: config.maxTokens,
-      temperature: config.temperature,
-    }),
-    signal: AbortSignal.timeout(300_000),
-  });
-
-  if (!resp.ok) {
-    const err = await resp.text();
-    throw new Error(`OpenAI API error (${resp.status}): ${err}`);
-  }
-
-  const data = await resp.json();
-  const choice = data.choices?.[0];
-  if (!choice) {
-    throw new Error("OpenAI API 返回了空的 choices");
-  }
-
-  return {
-    content: choice.message?.content || "",
-    model: data.model || config.model,
-    usage: {
-      input_tokens: data.usage?.prompt_tokens || 0,
-      output_tokens: data.usage?.completion_tokens || 0,
-    },
-    finishReason: choice?.finish_reason || "",
-  };
-}
-
-// --- DeepSeek (OpenAI-compatible) ---
-async function callDeepSeek(messages: LLMMessage[], config: LLMConfig): Promise<LLMResponse> {
-  return callOpenAI(messages, {
-    ...config,
-    baseUrl: config.baseUrl || "https://api.deepseek.com/v1",
+export function abortableDelay(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    signal?.throwIfAborted();
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", abort, { once: true });
   });
 }
-
-// --- Ollama (native HTTP API) ---
-async function callOllama(messages: LLMMessage[], config: LLMConfig): Promise<LLMResponse> {
-  const baseUrl = (config.baseUrl || "http://localhost:11434").replace(/\/+$/, "");
-  const chatMessages = messages.map((m) => ({ role: m.role, content: m.content }));
-
-  const resp = await fetch(`${baseUrl}/api/chat`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      model: config.model,
-      messages: chatMessages,
-      stream: false,
-      options: {
-        temperature: config.temperature,
-        num_predict: config.maxTokens,
-      },
-    }),
-    signal: AbortSignal.timeout(300_000),
-  });
-
-  if (!resp.ok) {
-    const err = await resp.text();
-    throw new Error(`Ollama API error (${resp.status}): ${err}`);
-  }
-
-  const data = await resp.json();
-  return {
-    content: data?.message?.content || "",
-    model: config.model,
-    usage: {
-      input_tokens: data?.prompt_eval_count || 0,
-      output_tokens: data?.eval_count || 0,
-    },
-    finishReason: "stop",
-  };
+export function combinedSignal(signal: AbortSignal | undefined, ms: number) {
+  return signal
+    ? AbortSignal.any([signal, AbortSignal.timeout(ms)])
+    : AbortSignal.timeout(ms);
 }
-
-// --- Dispatcher ---
-const PROVIDER_MAP: Record<string, (m: LLMMessage[], c: LLMConfig) => Promise<LLMResponse>> = {
-  claude: callClaude,
-  openai: callOpenAI,
-  deepseek: callDeepSeek,
-  ollama: callOllama,
-  openai_compat: callOpenAI,
-};
-
+function errorText(status: number) {
+  if (status === 401 || status === 403)
+    return "接口认证或访问权限失败，请检查密钥和域名权限";
+  if (status === 429) return "接口限流，请稍后重试";
+  if (status >= 500) return "模型服务暂时不可用";
+  if (status === 400 || status === 413)
+    return "请求被拒绝，请检查模型、上下文容量和输出上限";
+  return "接口请求失败";
+}
+async function request(
+  provider: string,
+  messages: LLMMessage[],
+  c: LLMConfig,
+  format?: "openai" | "anthropic",
+): Promise<LLMResponse> {
+  const kind =
+    format ||
+    (provider === "claude"
+      ? "anthropic"
+      : provider === "ollama"
+        ? "ollama"
+        : "openai");
+  const urls: Record<string, string> = {
+    anthropic: "https://api.anthropic.com",
+    openai:
+      provider === "deepseek"
+        ? "https://api.deepseek.com/v1"
+        : "https://api.openai.com/v1",
+    ollama: "http://localhost:11434",
+  };
+  const base = (c.baseUrl || urls[kind]).replace(/\/+$/, "");
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+  };
+  let path: string, body: object;
+  if (kind === "anthropic") {
+    headers["x-api-key"] = c.apiKey;
+    headers["anthropic-version"] = "2023-06-01";
+    headers["anthropic-dangerous-direct-browser-access"] = "true";
+    path = "/v1/messages";
+    body = {
+      model: c.model,
+      max_tokens: c.maxTokens,
+      temperature: c.temperature,
+      stream: true,
+      system: messages
+        .filter((m) => m.role === "system")
+        .map((m) => m.content)
+        .join("\n"),
+      messages: messages.filter((m) => m.role !== "system"),
+    };
+  } else if (kind === "ollama") {
+    path = "/api/chat";
+    body = {
+      model: c.model,
+      messages,
+      stream: true,
+      options: { num_predict: c.maxTokens, temperature: c.temperature },
+    };
+  } else {
+    if (c.apiKey) headers.Authorization = `Bearer ${c.apiKey}`;
+    path = "/chat/completions";
+    body = {
+      model: c.model,
+      messages,
+      stream: true,
+      max_tokens: c.maxTokens,
+      temperature: c.temperature,
+      ...(provider === "openai"
+        ? { stream_options: { include_usage: true } }
+        : {}),
+    };
+  }
+  const headerController = new AbortController();
+  const headerTimer = setTimeout(
+    () =>
+      headerController.abort(
+        new DOMException("等待接口响应超时", "TimeoutError"),
+      ),
+    25000,
+  );
+  let response: Response;
+  try {
+    response = await fetch(base + path, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.any([
+        combinedSignal(c.signal, 300000),
+        headerController.signal,
+      ]),
+    });
+  } finally {
+    clearTimeout(headerTimer);
+  }
+  if (!response.ok) {
+    const text = await response.text();
+    const contextError =
+      response.status === 400 &&
+      /context|token.*limit|maximum.*length/i.test(text);
+    // Remote bodies may echo credentials; never persist or display them.
+    throw new ApiError(
+      response.status,
+      contextError
+        ? "上下文超限，请调低分块字符上限或输出上限"
+        : `${errorText(response.status)} (${response.status})`,
+    );
+  }
+  const result: LLMResponse = {
+    content: "",
+    model: c.model,
+    usage: { input_tokens: 0, output_tokens: 0 },
+    finishReason: "",
+  };
+  const consume = (d: any) => {
+    if (d.error || d.type === "error")
+      throw new Error("模型流返回错误，请手动重试");
+    if (d.model) result.model = d.model;
+    if (kind === "anthropic") {
+      if (d.type === "content_block_delta")
+        result.content += d.delta?.text || "";
+      if (d.type === "content_block_start")
+        result.content += d.content_block?.text || "";
+      if (Array.isArray(d.content))
+        result.content += d.content
+          .filter((v: any) => v.type === "text")
+          .map((v: any) => v.text)
+          .join("");
+      result.finishReason =
+        d.delta?.stop_reason || d.stop_reason || result.finishReason;
+      result.usage.input_tokens =
+        d.message?.usage?.input_tokens ??
+        d.usage?.input_tokens ??
+        result.usage.input_tokens;
+      result.usage.output_tokens =
+        d.usage?.output_tokens ?? result.usage.output_tokens;
+    } else if (kind === "ollama") {
+      result.content += d.message?.content || "";
+      if (d.done) result.finishReason = d.done_reason || "stop";
+      result.usage.input_tokens =
+        d.prompt_eval_count ?? result.usage.input_tokens;
+      result.usage.output_tokens = d.eval_count ?? result.usage.output_tokens;
+    } else {
+      const choice = d.choices?.[0];
+      result.content +=
+        choice?.delta?.content || choice?.message?.content || "";
+      result.finishReason = choice?.finish_reason || result.finishReason;
+      result.usage.input_tokens =
+        d.usage?.prompt_tokens ?? result.usage.input_tokens;
+      result.usage.output_tokens =
+        d.usage?.completion_tokens ?? result.usage.output_tokens;
+    }
+  };
+  if (
+    response.headers.get("content-type")?.includes("application/json") &&
+    kind !== "ollama"
+  )
+    consume(await response.json());
+  else {
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("接口返回空响应");
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const line = (s: string) => {
+      s = s.trim();
+      if (kind !== "ollama") {
+        if (!s.startsWith("data:")) return;
+        s = s.slice(5).trim();
+      }
+      if (!s || s === "[DONE]") return;
+      consume(JSON.parse(s));
+    };
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        let end: number;
+        while ((end = buffer.indexOf("\n")) >= 0) {
+          line(buffer.slice(0, end));
+          buffer = buffer.slice(end + 1);
+        }
+        if (done) {
+          if (buffer.trim()) line(buffer);
+          break;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  if (["length", "max_tokens"].includes(result.finishReason))
+    throw new Error("模型输出被截断，请增加输出上限或减小分块");
+  if (!result.finishReason) throw new Error("模型响应意外中断，请手动恢复");
+  if (!result.content.trim()) throw new Error("模型返回空内容");
+  for (const field of ["input_tokens", "output_tokens"] as const) {
+    const value = result.usage[field];
+    result.usage[field] =
+      typeof value === "number" && Number.isFinite(value) && value >= 0
+        ? Math.floor(value)
+        : 0;
+  }
+  return result;
+}
+let modelQueue: Promise<void> = Promise.resolve();
 export async function callLLM(
   provider: string,
   messages: LLMMessage[],
   config: LLMConfig,
-  apiFormat?: "openai" | "anthropic"
+  format?: "openai" | "anthropic",
 ): Promise<LLMResponse> {
-  // Custom provider uses explicit apiFormat
-  if (apiFormat) {
-    const fn = apiFormat === "anthropic" ? callClaude : callOpenAI;
-    return fn(messages, config);
+  const previous = modelQueue;
+  let release!: () => void;
+  modelQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await callWithRetry(provider, messages, config, format);
+  } finally {
+    release();
   }
-  const fn = PROVIDER_MAP[provider];
-  if (!fn) {
-    throw new Error(`Unknown LLM provider: ${provider}. Supported: ${Object.keys(PROVIDER_MAP).join(", ")}`);
-  }
-  return fn(messages, config);
 }
-
+async function callWithRetry(
+  provider: string,
+  messages: LLMMessage[],
+  config: LLMConfig,
+  format?: "openai" | "anthropic",
+): Promise<LLMResponse> {
+  for (let attempt = 0; ; attempt++) {
+    config.signal?.throwIfAborted();
+    try {
+      await config.onAttempt?.();
+      config.signal?.throwIfAborted();
+      return await request(provider, messages, config, format);
+    } catch (error) {
+      if (
+        attempt < 2 &&
+        error instanceof ApiError &&
+        (error.status === 429 || [500, 502, 503, 504].includes(error.status))
+      ) {
+        await abortableDelay(1000 * 2 ** attempt, config.signal);
+        continue;
+      }
+      if (error instanceof DOMException && error.name === "TimeoutError")
+        throw new Error("网络超时；请求可能已计费，请手动恢复");
+      if (error instanceof TypeError)
+        throw new Error("网络连接失败，请检查接口地址、域名权限或本地服务");
+      throw error;
+    }
+  }
+}
 export async function validateProvider(
   apiFormat: "openai" | "anthropic",
-  config: LLMConfig
-): Promise<{ ok: boolean; error?: string }> {
+  config: LLMConfig,
+) {
   try {
-    const testMessages: LLMMessage[] = [{ role: "user", content: "Hi" }];
-    const fn = apiFormat === "anthropic" ? callClaude : callOpenAI;
-    await fn(testMessages, { ...config, maxTokens: 10, temperature: 0 });
+    await callLLM(
+      "custom",
+      [{ role: "user", content: "Reply OK" }],
+      { ...config, maxTokens: 32 },
+      apiFormat,
+    );
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return { ok: false, error: e instanceof Error ? e.message : "验证失败" };
   }
 }

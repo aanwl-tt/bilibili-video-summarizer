@@ -5,7 +5,10 @@ import MinimizedButton from "./components/MinimizedButton";
 import App from "../sidepanel/App";
 
 // Error boundary to prevent the floating panel from white-screening
-class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean; error: string }> {
+class ErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; error: string }
+> {
   constructor(props: { children: React.ReactNode }) {
     super(props);
     this.state = { hasError: false, error: "" };
@@ -16,12 +19,29 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { has
   render() {
     if (this.state.hasError) {
       return (
-        <div style={{ padding: 20, textAlign: "center", color: "var(--error)" }}>
+        <div
+          style={{ padding: 20, textAlign: "center", color: "var(--error)" }}
+        >
           <p style={{ marginBottom: 8 }}>面板加载出错</p>
-          <p style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 12 }}>{this.state.error}</p>
+          <p
+            style={{
+              fontSize: 12,
+              color: "var(--text-muted)",
+              marginBottom: 12,
+            }}
+          >
+            {this.state.error}
+          </p>
           <button
             onClick={() => this.setState({ hasError: false, error: "" })}
-            style={{ padding: "6px 20px", background: "var(--primary)", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer" }}
+            style={{
+              padding: "6px 20px",
+              background: "var(--primary)",
+              border: "none",
+              borderRadius: 6,
+              color: "#fff",
+              cursor: "pointer",
+            }}
           >
             重试
           </button>
@@ -77,7 +97,11 @@ const CSS_VARS_DARK: Record<string, string> = {
   "--shadow-md": "0 4px 12px rgba(0,0,0,0.3)",
 };
 
-function applyVars(el: HTMLElement, vars: Record<string, string>, dark: boolean) {
+function applyVars(
+  el: HTMLElement,
+  vars: Record<string, string>,
+  dark: boolean,
+) {
   for (const [k, v] of Object.entries(vars)) el.style.setProperty(k, v);
   // color-scheme tells the browser to render scrollbars in the correct theme
   el.style.setProperty("color-scheme", dark ? "dark" : "light");
@@ -87,25 +111,31 @@ function FloatingApp() {
   const [visible, setVisible] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [hasResult, setHasResult] = useState(false);
-  const [isDark, setIsDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const [isDark, setIsDark] = useState(
+    () => window.matchMedia("(prefers-color-scheme: dark)").matches,
+  );
   const [videoKey, setVideoKey] = useState(0);
 
   // Apply default theme immediately (in case storage callback is delayed)
   useEffect(() => {
     const host = document.getElementById(HOST_ID);
-    if (host) applyVars(host, CSS_VARS_LIGHT, false);
+    if (host)
+      applyVars(
+        host,
+        isDark ? { ...CSS_VARS_LIGHT, ...CSS_VARS_DARK } : CSS_VARS_LIGHT,
+        isDark,
+      );
   }, []);
 
   // Load saved theme preference + listen for messages
   useEffect(() => {
-    chrome.storage.local.get([THEME_KEY, "lastSummary"], (data) => {
+    chrome.storage.local.get([THEME_KEY], (data) => {
       if (data[THEME_KEY] !== undefined) {
         const dark = data[THEME_KEY] === "dark";
         setIsDark(dark);
         const host = document.getElementById(HOST_ID);
         if (host) applyVars(host, dark ? CSS_VARS_DARK : CSS_VARS_LIGHT, dark);
       }
-      if (data.lastSummary) setHasResult(true);
     });
 
     const listener = (message: unknown) => {
@@ -122,11 +152,17 @@ function FloatingApp() {
       // Force App to re-mount (re-reads video + summary from storage)
       setVideoKey((k) => k + 1);
     };
-    window.addEventListener("bili-summarizer-video-changed", handleVideoChanged);
+    window.addEventListener(
+      "bili-summarizer-video-changed",
+      handleVideoChanged,
+    );
 
     return () => {
       chrome.runtime.onMessage.removeListener(listener);
-      window.removeEventListener("bili-summarizer-video-changed", handleVideoChanged);
+      window.removeEventListener(
+        "bili-summarizer-video-changed",
+        handleVideoChanged,
+      );
     };
   }, []);
 
@@ -145,17 +181,18 @@ function FloatingApp() {
       const next = !prev;
       const host = document.getElementById(HOST_ID);
       if (host) applyVars(host, next ? CSS_VARS_DARK : CSS_VARS_LIGHT, next);
-      chrome.storage.local.set({ [THEME_KEY]: next ? "dark" : "light" }).catch(() => {});
+      chrome.storage.local
+        .set({ [THEME_KEY]: next ? "dark" : "light" })
+        .catch(() => {});
       return next;
     });
   }, []);
 
   const handleRefresh = useCallback(() => {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs[0]?.id) {
-        chrome.tabs.sendMessage(tabs[0].id, { type: "REFRESH_VIDEO" }).catch(() => {});
-      }
-    });
+    chrome.runtime
+      .sendMessage({ type: "REFRESH_VIDEO" })
+      .then(() => setVideoKey((k) => k + 1))
+      .catch(() => {});
   }, []);
 
   if (!visible) return null;
@@ -241,13 +278,21 @@ if (!document.getElementById(HOST_ID)) {
     const host = document.createElement("div");
     host.id = HOST_ID;
     const isDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    applyVars(host, isDark ? CSS_VARS_DARK : CSS_VARS_LIGHT, isDark);
-    host.style.cssText = "position:fixed;z-index:2147483646;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;font-size:14px;line-height:1.6;color:var(--text);";
+    host.style.cssText =
+      "position:fixed;z-index:2147483646;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;font-size:14px;line-height:1.6;color:var(--text);";
+    applyVars(
+      host,
+      isDark ? { ...CSS_VARS_LIGHT, ...CSS_VARS_DARK } : CSS_VARS_LIGHT,
+      isDark,
+    );
     document.documentElement.appendChild(host);
 
     const reactRoot = createRoot(host);
     reactRoot.render(<FloatingApp />);
-    console.log("[Bilibili Summarizer] Floating panel initialized, theme:", isDark ? "dark" : "light");
+    console.log(
+      "[Bilibili Summarizer] Floating panel initialized, theme:",
+      isDark ? "dark" : "light",
+    );
   } catch (e) {
     console.error("[Bilibili Summarizer] Floating panel init error:", e);
   }

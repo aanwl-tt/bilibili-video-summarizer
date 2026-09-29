@@ -3,6 +3,13 @@
   "private": true,
   "scripts": {
     "dev": "pnpm --filter extension dev",
-    "build": "pnpm --filter extension build"
+    "build": "pnpm --filter extension build",
+    "typecheck": "pnpm --filter extension typecheck",
+    "test": "pnpm --filter extension test"
+  },
+  "packageManager": "pnpm@11.19.0",
+  "engines": {
+    "pnpm": "11.19.x",
+    "node": "24.15.x"
   }
 }
