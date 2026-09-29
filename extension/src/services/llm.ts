@@ -53,6 +53,17 @@ function errorText(status: number) {
     return "请求被拒绝，请检查模型、上下文容量和输出上限";
   return "接口请求失败";
 }
+function parsePayload(text: string) {
+  try {
+    const value = JSON.parse(text);
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new Error();
+    return value;
+  } catch {
+    // JSON parser errors can embed the remote body, including echoed secrets.
+    throw new Error("模型接口响应格式无效，请检查接口兼容性后手动重试");
+  }
+}
 async function request(
   provider: string,
   messages: LLMMessage[],
@@ -201,7 +212,7 @@ async function request(
     response.headers.get("content-type")?.includes("application/json") &&
     kind !== "ollama"
   )
-    consume(await response.json());
+    consume(parsePayload(await response.text()));
   else {
     const reader = response.body?.getReader();
     if (!reader) throw new Error("接口返回空响应");
@@ -214,7 +225,7 @@ async function request(
         s = s.slice(5).trim();
       }
       if (!s || s === "[DONE]") return;
-      consume(JSON.parse(s));
+      consume(parsePayload(s));
     };
     try {
       while (true) {
@@ -230,6 +241,9 @@ async function request(
           break;
         }
       }
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      throw error;
     } finally {
       reader.releaseLock();
     }

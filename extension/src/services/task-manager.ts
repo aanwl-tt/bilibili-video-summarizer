@@ -87,49 +87,73 @@ export class TaskManager {
       [...this.tasks.values()]
         .reverse()
         .filter((t) => videoKey(t.video) === videoKey(video))
-        .sort((a, b) => b.createdAt - a.createdAt)[0] || null
+        .sort(
+          (a, b) =>
+            Number(isActive(b.status)) - Number(isActive(a.status)) ||
+            b.updatedAt - a.updatedAt ||
+            b.createdAt - a.createdAt,
+        )[0] || null
     );
   }
   async cancel(id: string) {
-    const t = this.tasks.get(id);
-    if (!t || !isActive(t.status)) return;
-    t.status = "cancelled";
-    t.error = "已取消，已完成分块保留。正在执行的调用可能已计费。";
-    t.updatedAt = Date.now();
-    if (this.running === id) this.controller?.abort();
-    await this.repo.putTask(t);
-    this.notify(t);
+    await this.serialized(async () => {
+      const t = this.tasks.get(id);
+      if (!t || !isActive(t.status)) return;
+      t.status = "cancelled";
+      t.error = "已取消，已完成分块保留。正在执行的调用可能已计费。";
+      t.updatedAt = Date.now();
+      if (this.running === id) this.controller?.abort();
+      await this.repo.putTask(t);
+      this.notify(t);
+    });
   }
   async resume(id: string, config: TaskConfig) {
-    const t = this.tasks.get(id);
-    if (!t) throw new Error("任务不存在或检查点已过期");
-    if (t.cacheKey !== cacheKey(t.video, config))
-      throw new Error("模型或设置已变化，请重新总结以创建新任务");
-    if (t.storageError && t.result) {
-      const completed = {
+    const task = await this.serialized(async () => {
+      const t = this.tasks.get(id);
+      if (!t) throw new Error("任务不存在或检查点已过期");
+      if (t.storageError && t.result) {
+        const completed = {
+          ...t,
+          status: "completed" as const,
+          storageError: false,
+          error: undefined,
+          updatedAt: Date.now(),
+        };
+        await this.repo.complete(completed);
+        Object.assign(t, completed);
+        this.notify(t);
+        return t;
+      }
+      if (t.cacheKey !== cacheKey(t.video, config))
+        throw new Error("模型或设置已变化，请重新总结以创建新任务");
+      if (isActive(t.status) || t.status === "completed") return t;
+      if (this.running === id) throw new Error("正在停止请求，请稍后恢复");
+      const existing = [...this.tasks.values()].find(
+        (other) => other.cacheKey === t.cacheKey && isActive(other.status),
+      );
+      if (existing) {
+        await this.repo.putTask({ ...existing, priority: 0 });
+        existing.priority = 0;
+        this.notify(existing);
+        return existing;
+      }
+      // Publish a queued task only after its checkpoint is durable. Otherwise a
+      // later pump could run a task whose resume request failed to save.
+      const resumed = {
         ...t,
-        status: "completed" as const,
+        status: "queued" as const,
+        priority: 0,
         storageError: false,
         error: undefined,
         updatedAt: Date.now(),
       };
-      await this.repo.complete(completed);
-      Object.assign(t, completed);
+      await this.repo.putTask(resumed);
+      Object.assign(t, resumed);
       this.notify(t);
       return t;
-    }
-    if (isActive(t.status)) return t;
-    if (t.status === "completed") return t;
-    if (this.running === id) throw new Error("正在停止请求，请稍后恢复");
-    t.status = "queued";
-    t.priority = 0;
-    t.error = undefined;
-    t.storageError = false;
-    t.updatedAt = Date.now();
-    await this.repo.putTask(t);
-    this.notify(t);
+    });
     void this.pump();
-    return t;
+    return task;
   }
   private async pump() {
     if (this.running) return;

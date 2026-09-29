@@ -8,13 +8,14 @@ function object(value: unknown): Record<string, unknown> {
 function string(value: unknown): string {
   if (typeof value !== "string")
     throw new Error("输出结构错误：文本字段必须是字符串");
-  return value;
+  const text = value.trim();
+  if (!text) throw new Error("输出结构错误：文本字段不能为空");
+  return text;
 }
 export function validateOverview(value: unknown) {
   const o = object(value);
   if (!Array.isArray(o.tags)) throw new Error("输出结构错误：tags 必须是数组");
   const summary = string(o.overall_summary);
-  if (!summary.trim()) throw new Error("输出结构错误：摘要不能为空");
   return { overall_summary: summary, tags: o.tags.map(string) };
 }
 export function validateChunk(

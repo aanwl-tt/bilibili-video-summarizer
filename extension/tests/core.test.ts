@@ -136,6 +136,17 @@ describe("video and output boundaries", () => {
     expect(() => validateChunk(output(0, Infinity), 0, 30)).toThrow();
     expect(validateChunk(output(), 0, 30).chapters).toHaveLength(1);
   });
+  it("rejects empty chapter titles, summaries and key points", () => {
+    for (const patch of [
+      { title: "  " },
+      { summary: "\n" },
+      { key_points: [{ text: "\t", timestamp: 10 }] },
+    ]) {
+      const value = output();
+      Object.assign(value.chapters[0], patch);
+      expect(() => validateChunk(value, 0, 30)).toThrow("不能为空");
+    }
+  });
   it("separates cache by model, depth, endpoint, part and limits", () => {
     const original = cacheKey(video, config);
     for (const update of [
@@ -143,6 +154,7 @@ describe("video and output boundaries", () => {
       { depth: "full_notes" as const },
       { baseUrl: "https://other.test" },
       { chunkChars: 2000 },
+      { promptVersion: 3 },
     ])
       expect(cacheKey(video, { ...config, ...update })).not.toBe(original);
     expect(cacheKey({ ...video, cid: 2 }, config)).not.toBe(original);
@@ -215,6 +227,135 @@ describe("long video pipeline", () => {
 });
 
 describe("durable task scheduling", () => {
+  it("shows a resumed older task instead of a newer completed task", async () => {
+    const db = repo(),
+      old = task(),
+      recent = task();
+    old.createdAt = old.updatedAt = Date.now() - 2000;
+    old.status = "interrupted";
+    recent.createdAt = recent.updatedAt = Date.now() - 1000;
+    recent.status = "completed";
+    await db.putTask(old);
+    await db.putTask(recent);
+    let release!: () => void;
+    const m = new TaskManager(
+      db,
+      async () => "",
+      () => {},
+      async (t) => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return result(t);
+      },
+    );
+    await m.init();
+    expect(m.latest(video)?.id).toBe(recent.id);
+    await m.resume(old.id, config);
+    await eventually(() => !!release);
+    try {
+      expect(m.latest(video)?.id).toBe(old.id);
+    } finally {
+      release();
+    }
+    await eventually(() => m.tasks.get(old.id)?.status === "completed");
+    expect(m.latest(video)?.id).toBe(old.id);
+  });
+  it("reuses an existing active task when resuming an older checkpoint", async () => {
+    const db = repo(),
+      old = task();
+    old.status = "interrupted";
+    await db.putTask(old);
+    let release!: () => void;
+    const run = vi.fn(async (t: SummaryTask) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return result(t);
+    });
+    const m = new TaskManager(
+      db,
+      async () => "",
+      () => {},
+      run,
+    );
+    await m.init();
+    const active = await m.start(video, config, true, true);
+    await eventually(() => run.mock.calls.length === 1);
+    try {
+      const resumed = await m.resume(old.id, config);
+      expect(resumed.id).toBe(active.id);
+      expect(resumed.priority).toBe(0);
+      expect(m.tasks.get(old.id)?.status).toBe("interrupted");
+    } finally {
+      run.mockImplementation(async (t) => result(t));
+      release();
+    }
+  });
+  it.each(["start-first", "resume-first"])(
+    "deduplicates a concurrent start and resume (%s)",
+    async (order) => {
+      const db = repo(),
+        old = task();
+      old.status = "interrupted";
+      await db.putTask(old);
+      let release!: () => void;
+      const run = vi.fn(async (t: SummaryTask) => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return result(t);
+      });
+      const m = new TaskManager(
+        db,
+        async () => "",
+        () => {},
+        run,
+      );
+      await m.init();
+      const requests =
+        order === "start-first"
+          ? [m.start(video, config, true), m.resume(old.id, config)]
+          : [m.resume(old.id, config), m.start(video, config, true)];
+      const [a, b] = await Promise.all(requests);
+      await eventually(() => run.mock.calls.length === 1);
+      try {
+        expect(a.id).toBe(b.id);
+        expect(
+          [...m.tasks.values()].filter((t) =>
+            ["queued", "chunking", "fetching", "merging"].includes(t.status),
+          ),
+        ).toHaveLength(1);
+      } finally {
+        // Also release any duplicate spawned by the unfixed implementation.
+        run.mockImplementation(async (t) => result(t));
+        release();
+      }
+    },
+  );
+  it("keeps a failed resume out of the queue until its checkpoint is saved", async () => {
+    const db = repo(),
+      old = task();
+    old.status = "interrupted";
+    await db.putTask(old);
+    const run = vi.fn(async (t: SummaryTask) => result(t));
+    const m = new TaskManager(
+      db,
+      async () => "",
+      () => {},
+      run,
+    );
+    await m.init();
+    vi.spyOn(db, "putTask").mockRejectedValueOnce(new Error("quota"));
+    await expect(m.resume(old.id, config)).rejects.toThrow("quota");
+    expect(m.tasks.get(old.id)?.status).toBe("interrupted");
+    const other = await m.start({ ...video, cid: 2 }, config);
+    await eventually(() => other.status === "completed");
+    expect(run.mock.calls.map(([t]) => t.video.cid)).toEqual([2]);
+    await m.resume(old.id, config);
+    await eventually(() => m.tasks.get(old.id)?.status === "completed");
+    expect(run.mock.calls.map(([t]) => t.video.cid)).toEqual([2, 1]);
+  });
   it("deduplicates auto/manual/force requests and serializes model work", async () => {
     const db = repo();
     let finish!: (v: any) => void;
@@ -338,7 +479,7 @@ describe("durable task scheduling", () => {
     await Promise.all([db.deleteHistory([a.id]), db.complete(b)]);
     expect((await db.history()).map((h) => h.id)).toEqual([b.id]);
   });
-  it("preserves generated results on storage failure without another model call", async () => {
+  it("saves a generated result even after settings change without another model call", async () => {
     const db = repo();
     const complete = vi
       .spyOn(db, "complete")
@@ -355,7 +496,7 @@ describe("durable task scheduling", () => {
     await eventually(() => t.status === "failed");
     expect(t.result).toBeDefined();
     expect(t.storageError).toBe(true);
-    await m.resume(t.id, config);
+    await m.resume(t.id, { ...config, model: "changed", promptVersion: 3 });
     expect(complete).toHaveBeenCalledTimes(2);
     expect(run).toHaveBeenCalledTimes(1);
     expect(t.status).toBe("completed");

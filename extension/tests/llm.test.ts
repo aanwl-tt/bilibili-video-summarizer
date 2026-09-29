@@ -12,6 +12,39 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe("streaming API handling", () => {
+  it.each(["application/json", "text/event-stream"])(
+    "reports malformed %s without exposing response content or retrying",
+    async (contentType) => {
+      const raw =
+        contentType === "application/json"
+          ? "do-not-log"
+          : "data: do-not-log\n\n";
+      const cancel = vi.fn();
+      const fetch = vi.fn(
+        async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode(raw));
+                if (contentType === "application/json") controller.close();
+              },
+              cancel,
+            }),
+            { headers: { "content-type": contentType } },
+          ),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const failure = await callLLM("openai", [], config).catch(
+        (e: Error) => e,
+      );
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).not.toContain("do-not-log");
+      expect((failure as Error).message).toContain("响应格式");
+      expect(fetch).toHaveBeenCalledTimes(1);
+      if (contentType === "text/event-stream")
+        expect(cancel).toHaveBeenCalledTimes(1);
+    },
+  );
   it("assembles streamed content and usage across network boundaries", async () => {
     const frames = [
       { choices: [{ delta: { content: "你" }, finish_reason: null }] },
