@@ -71,7 +71,7 @@ setInterval(() => {
 
 function publicTask(t: SummaryTask | null) {
   if (!t) return null;
-  const { segments, merges, ...rest } = t;
+  const { segments, plan, merges, ...rest } = t;
   return rest;
 }
 async function requirePermission(baseUrl: string, interactive = false) {
@@ -107,7 +107,9 @@ function clearVideo(tabId: number) {
 }
 function notifyContextChanged() {
   try {
-    void chrome.runtime.sendMessage({ type: "CONTEXT_CHANGED" }).catch(() => {});
+    void chrome.runtime
+      .sendMessage({ type: "CONTEXT_CHANGED" })
+      .catch(() => {});
   } catch {}
 }
 function refresh(tabId: number, url: string): Promise<VideoMetadata | null> {

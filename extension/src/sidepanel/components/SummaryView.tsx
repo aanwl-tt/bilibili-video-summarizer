@@ -114,7 +114,46 @@ function ChapterCard({
                 >
                   {formatTime(kp.timestamp)}
                 </span>
-                <span>{kp.text}</span>
+                <div>
+                  <span>{kp.text}</span>
+                  {kp.evidence?.status === "valid" ? (
+                    <details
+                      style={{ marginTop: 4, color: "var(--text-secondary)" }}
+                    >
+                      <summary style={{ cursor: "pointer" }}>查看原文</summary>
+                      {kp.evidence.sources.map((source) => (
+                        <blockquote
+                          key={source.id}
+                          style={{
+                            margin: "6px 0",
+                            paddingLeft: 8,
+                            borderLeft: "2px solid var(--border)",
+                            whiteSpace: "pre-wrap",
+                          }}
+                        >
+                          <button
+                            onClick={() => onSeek(source.from)}
+                            style={{
+                              color: "var(--primary)",
+                              border: 0,
+                              background: "transparent",
+                            }}
+                          >
+                            {formatTime(source.from)}
+                          </button>{" "}
+                          {source.content}
+                        </blockquote>
+                      ))}
+                      <small>原文依据可供核对，不代表结论已保证准确。</small>
+                    </details>
+                  ) : (
+                    <small
+                      style={{ display: "block", color: "var(--text-muted)" }}
+                    >
+                      {kp.evidence ? "引用未通过校验" : "此记录无原文引用信息"}
+                    </small>
+                  )}
+                </div>
               </li>
             ))}
           </ul>

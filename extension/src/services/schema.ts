@@ -1,5 +1,7 @@
 import type { Chapter } from "../shared/types/api";
 import type { ChunkResult } from "../shared/types/task";
+import type { PlannedChunk } from "../shared/types/video";
+import { bindEvidence } from "./evidence";
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("输出结构错误：必须为对象");
@@ -22,6 +24,8 @@ export function validateChunk(
   value: unknown,
   from: number,
   to: number,
+  source?: PlannedChunk,
+  strictEvidence = false,
 ): ChunkResult {
   const o = object(value),
     overview = validateOverview(o);
@@ -51,9 +55,16 @@ export function validateChunk(
       end_time: end,
       key_points: c.key_points.map((v) => {
         const k = object(v);
+        const timestamp = time(k.timestamp, start, end);
+        const evidence = source
+          ? bindEvidence(k.source_ids, timestamp, source)
+          : undefined;
+        if (strictEvidence && evidence?.status !== "valid")
+          throw new Error("修正内容的引用未通过校验，已保留原文");
         return {
           text: string(k.text),
-          timestamp: time(k.timestamp, start, end),
+          timestamp,
+          ...(evidence ? { evidence } : {}),
         };
       }),
     };

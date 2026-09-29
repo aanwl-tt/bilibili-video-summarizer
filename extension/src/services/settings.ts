@@ -66,7 +66,7 @@ export function snapshot(s: ExtensionSettings): TaskConfig {
     depth: s.defaultDepth,
     chunkChars,
     maxTokens,
-    promptVersion: 3,
-    strategyVersion: 2,
+    promptVersion: 4,
+    strategyVersion: 3,
   };
 }

@@ -18,7 +18,7 @@ export function partialResult(task: SummaryTask): SummaryResult {
     chapters: task.chunks.flatMap((chunk) => chunk.chapters),
     overall_summary: "",
     tags: [],
-    source_subtitles_count: task.segments?.length || 0,
+    source_subtitles_count: task.subtitleCount || task.segments?.length || 0,
     processing_time_ms: task.updatedAt - task.createdAt,
     provider_used: task.config.displayName,
     input_tokens: task.inputTokens,
@@ -49,10 +49,20 @@ export function generateMarkdown(result: SummaryResult): string {
       chapter.summary,
       "",
     );
-    for (const point of chapter.key_points)
+    for (const point of chapter.key_points) {
       lines.push(
         `- [${formatTime(point.timestamp)}](${videoLink(result, point.timestamp)}) ${point.text}`,
       );
+      if (point.evidence?.status === "valid") {
+        for (const source of point.evidence.sources)
+          lines.push(
+            `  > 原文 [${formatTime(source.from)}](${videoLink(result, source.from)})：${source.content.replace(/\r?\n/g, " ")}`,
+          );
+      } else
+        lines.push(
+          `  > ${point.evidence ? "引用未通过校验" : "此记录无原文引用信息"}`,
+        );
+    }
     lines.push("");
     for (const child of chapter.sub_chapters || [])
       appendChapter(child, depth + 1);

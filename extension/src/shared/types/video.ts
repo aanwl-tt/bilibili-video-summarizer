@@ -15,3 +15,23 @@ export interface VideoMetadata {
   coverUrl: string;
   hasSubtitles: boolean;
 }
+
+export interface SourceSegment extends SubtitleSegment {
+  id: string;
+}
+export interface PlannedChunk {
+  body: SourceSegment[];
+  context: SourceSegment[];
+  from: number;
+  to: number;
+}
+
+export interface SourceSegment extends SubtitleSegment {
+  id: string;
+}
+export interface PlannedChunk {
+  body: SourceSegment[];
+  context: SourceSegment[];
+  from: number;
+  to: number;
+}

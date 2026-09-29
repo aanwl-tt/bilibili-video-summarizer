@@ -1,6 +1,9 @@
+import type { SourceSegment } from "./video";
+
 export interface KeyPoint {
   text: string;
   timestamp: number;
+  evidence?: { status: "valid" | "invalid"; sources: SourceSegment[] };
 }
 
 export interface Chapter {

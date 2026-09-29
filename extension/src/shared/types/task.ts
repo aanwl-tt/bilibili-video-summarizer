@@ -1,4 +1,4 @@
-import type { VideoMetadata, SubtitleSegment } from "./video";
+import type { VideoMetadata, SubtitleSegment, PlannedChunk } from "./video";
 import type { SummaryResult, Chapter } from "./api";
 import type { ExtensionSettings } from "./settings";
 
@@ -40,6 +40,8 @@ export interface SummaryTask {
   createdAt: number;
   updatedAt: number;
   segments?: SubtitleSegment[];
+  plan?: PlannedChunk[];
+  subtitleCount?: number;
   chunks: ChunkResult[];
   merges: Record<string, { overall_summary: string; tags: string[] }>;
   totalChunks: number;
