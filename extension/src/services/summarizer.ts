@@ -6,6 +6,7 @@ import { fetchSubtitles } from "./subtitle";
 import { parseJsonResponse, SYSTEM_PROMPT_ZH } from "./prompt";
 import { validateChunk, validateOverview } from "./schema";
 import { createChunkPlan, renderChunk } from "./chunks";
+import { runReview, type AskOptions } from "./review";
 
 export function splitSegments(
   segments: SubtitleSegment[],
@@ -26,7 +27,7 @@ export async function runSummary(
   save: () => Promise<void>,
   deps = { callLLM, fetchSubtitles },
 ): Promise<SummaryResult> {
-  const ask = async (messages: LLMMessage[]) => {
+  const ask = async (messages: LLMMessage[], options: AskOptions = {}) => {
     signal.throwIfAborted();
     const r = await deps.callLLM(
       task.config.provider,
@@ -38,16 +39,28 @@ export async function runSummary(
         maxTokens: task.config.maxTokens,
         temperature: 0.3,
         signal,
+        maxRetries: options.extra ? 0 : 2,
         onAttempt: async () => {
+          const undo = options.beforeAttempt?.();
           task.calls++;
-          await save();
+          try {
+            await save();
+          } catch (e) {
+            task.calls--;
+            undo?.();
+            throw e;
+          }
         },
       },
       task.config.apiFormat,
     );
-    signal.throwIfAborted();
     task.inputTokens += r.usage.input_tokens;
     task.outputTokens += r.usage.output_tokens;
+    if (options.extra && task.review) {
+      task.review.input_tokens += r.usage.input_tokens;
+      task.review.output_tokens += r.usage.output_tokens;
+    }
+    signal.throwIfAborted();
     await save();
     return parseJsonResponse(r.content);
   };
@@ -102,6 +115,7 @@ export async function runSummary(
     task.coveredUntil = to;
     await save();
   }
+  await runReview(task, ask, signal, save);
   let overview = {
     overall_summary: task.chunks[0].overall_summary,
     tags: task.chunks[0].tags,
@@ -202,6 +216,7 @@ export async function runSummary(
     provider_used: task.config.displayName,
     input_tokens: task.inputTokens,
     output_tokens: task.outputTokens,
+    review: task.review,
     coverage: {
       from: task.segments[0].from,
       to: Math.max(...task.segments.map((s) => s.to)),

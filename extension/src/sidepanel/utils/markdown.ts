@@ -15,6 +15,21 @@ export function videoLink(
 export function partialResult(task: SummaryTask): SummaryResult {
   return {
     ...task.video,
+    review:
+      task.review ||
+      (task.config.reviewVersion
+        ? {
+            enabled: task.config.reviewEnabled ?? false,
+            budget: task.config.reviewEnabled
+              ? (task.config.reviewBudget ?? 3)
+              : 0,
+            calls: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            totalChunks: task.totalChunks,
+            entries: [],
+          }
+        : undefined),
     chapters: task.chunks.flatMap((chunk) => chunk.chapters),
     overall_summary: "",
     tags: [],
@@ -70,5 +85,45 @@ export function generateMarkdown(result: SummaryResult): string {
   result.chapters.forEach((chapter) => appendChapter(chapter, 0));
   if (result.tags.length)
     lines.push("---", "", `标签：${result.tags.join("、")}`, "");
+  if (result.review?.enabled) {
+    const report = result.review;
+    lines.push(
+      "## 模型复核报告",
+      "",
+      `已复核 ${report.entries.filter((e) => e.status === "checked").length}/${report.totalChunks} 块；额外调用 ${report.calls}/${report.budget} 次。`,
+      `已报告额外 token：${report.input_tokens} 输入 / ${report.output_tokens} 输出。`,
+      "复核仅涉及已检查章节，不代表整份笔记或最终整体摘要已保证准确。",
+      "",
+    );
+    for (const entry of report.entries) {
+      const statuses = {
+        pending: "尚未复核",
+        in_flight: "正在复核",
+        checked: "复核完成",
+        failed: "复核失败",
+        interrupted: "复核中断",
+        skipped: "预算不足，尚未复核",
+      };
+      lines.push(
+        `### 第 ${entry.chunkIndex + 1} 块：${statuses[entry.status]}`,
+        "",
+      );
+      for (const issue of entry.issues)
+        lines.push(`- ${issue.target}：${issue.description}`);
+      if (entry.repair)
+        lines.push(
+          entry.repair === "corrected"
+            ? "已修正，未再次复核。"
+            : "修正尚未完成，保留原文。",
+        );
+      if (entry.error) lines.push(entry.error);
+      if (entry.repairError) lines.push(entry.repairError);
+      if (entry.original) {
+        lines.push("", "修改前内容：", "");
+        entry.original.chapters.forEach((chapter) => appendChapter(chapter, 2));
+      }
+      lines.push("");
+    }
+  }
   return lines.join("\n");
 }

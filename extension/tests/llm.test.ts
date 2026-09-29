@@ -12,6 +12,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe("streaming API handling", () => {
+  it("does not retry transient errors when an extra-call budget forbids retries", async () => {
+    const fetch = vi.fn(async () => new Response("busy", { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(
+      callLLM("openai", [], { ...config, maxRetries: 0 }),
+    ).rejects.toThrow("不可用");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
   it.each(["application/json", "text/event-stream"])(
     "reports malformed %s without exposing response content or retrying",
     async (contentType) => {

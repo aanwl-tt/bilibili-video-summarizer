@@ -134,9 +134,22 @@ export class TaskManager {
         this.emit(t);
         return t;
       }
-      if (t.config.promptVersion !== config.promptVersion || t.config.strategyVersion !== config.strategyVersion)
-        throw new Error("处理版本已更新，旧版本检查点仍可导出；请重新总结以使用新流程");
-      if (t.cacheKey !== cacheKey(t.video, config))
+      if (
+        t.config.promptVersion !== config.promptVersion ||
+        t.config.strategyVersion !== config.strategyVersion
+      )
+        throw new Error(
+          "处理版本已更新，旧版本检查点仍可导出；请重新总结以使用新流程",
+        );
+      // Review preferences apply to new tasks. Resumed tasks keep their original
+      // review decision and budget, including calls already consumed.
+      const resumeConfig = {
+        ...config,
+        reviewEnabled: t.config.reviewEnabled,
+        reviewBudget: t.config.reviewBudget,
+        reviewVersion: t.config.reviewVersion,
+      };
+      if (t.cacheKey !== cacheKey(t.video, resumeConfig))
         throw new Error("模型或设置已变化，请重新总结以创建新任务");
       if (isActive(t.status) || t.status === "completed") return t;
       if (this.running === id) throw new Error("正在停止请求，请稍后恢复");

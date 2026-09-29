@@ -1,4 +1,5 @@
 import type { SourceSegment } from "./video";
+import type { ReviewReport } from "./review";
 
 export interface KeyPoint {
   text: string;
@@ -16,6 +17,7 @@ export interface Chapter {
 }
 
 export interface SummaryResult {
+  review?: ReviewReport;
   cid?: number;
   page?: number;
   coverage?: { from: number; to: number; complete: boolean };

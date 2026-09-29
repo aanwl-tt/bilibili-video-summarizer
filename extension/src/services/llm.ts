@@ -10,6 +10,7 @@ export interface LLMConfig {
   temperature: number;
   signal?: AbortSignal;
   onAttempt?: () => Promise<void>;
+  maxRetries?: number;
 }
 export interface LLMResponse {
   content: string;
@@ -294,7 +295,7 @@ async function callWithRetry(
       return await request(provider, messages, config, format);
     } catch (error) {
       if (
-        attempt < 2 &&
+        attempt < (config.maxRetries ?? 2) &&
         error instanceof ApiError &&
         (error.status === 429 || [500, 502, 503, 504].includes(error.status))
       ) {

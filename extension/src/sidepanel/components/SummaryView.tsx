@@ -1,5 +1,6 @@
 import React from "react";
 import { generateMarkdown } from "../utils/markdown";
+import ReviewPanel from "./ReviewPanel";
 import type { SummaryResult, KeyPoint, Chapter } from "../../shared/types/api";
 import { formatTime } from "../utils/formatTime";
 
@@ -268,6 +269,14 @@ export default function SummaryView({ result, onSeek, showToast }: Props) {
       </div>
 
       {/* Footer info */}
+      <ReviewPanel
+        report={result.review}
+        renderOriginal={(original) =>
+          original.chapters.map((chapter, index) => (
+            <ChapterCard key={index} chapter={chapter} onSeek={onSeek} />
+          ))
+        }
+      />
       <div
         style={{
           display: "flex",

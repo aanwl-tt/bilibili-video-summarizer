@@ -16,4 +16,6 @@ export interface ExtensionSettings {
   defaultDepth: "full_notes" | "brief" | "key_points";
   customProviders: ProviderInfo[];
   autoSummarize?: boolean;
+  reviewEnabled?: boolean;
+  reviewBudget?: number;
 }

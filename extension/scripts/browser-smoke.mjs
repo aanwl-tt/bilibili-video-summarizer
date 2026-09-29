@@ -39,24 +39,44 @@ const server = createServer(async (req, res) => {
   const body = JSON.parse(raw);
   modelCalls++;
   const content = body.messages.at(-1).content;
+  const system = body.messages[0]?.content || "";
+  const sourceId =
+    (content.split("本次正文：")[1] || content).match(
+      /\[(s[\d.]+) [\d.]+-[\d.]+秒\]/,
+    )?.[1] || "s1";
+  const reviewing = system.includes("字幕笔记的复核助手");
+  const repairing = system.includes("根据复核疑点修正笔记");
   const range = content.match(/时间戳必须在 ([\d.]+) 到 ([\d.]+) 秒/);
   const from = Number(range?.[1] || 0),
     to = Number(range?.[2] || 30);
-  const payload = range
+  const payload = reviewing
     ? {
-        overall_summary: "本地模拟摘要",
-        tags: ["模拟"],
-        chapters: [
+        issues: [
           {
-            title: "模拟章节",
-            start_time: from,
-            end_time: to,
-            summary: "模拟章节内容",
-            key_points: [{ text: "模拟要点", timestamp: from }],
+            kind: "other",
+            target: "模拟章节",
+            description: "本地测试疑点，用于验证一次修正流程",
+            source_ids: [sourceId],
           },
         ],
       }
-    : { overall_summary: "合并模拟摘要", tags: ["模拟"] };
+    : range
+      ? {
+          overall_summary: "本地模拟摘要",
+          tags: ["模拟"],
+          chapters: [
+            {
+              title: "模拟章节",
+              start_time: from,
+              end_time: to,
+              summary: repairing ? "模拟章节内容（修正）" : "模拟章节内容",
+              key_points: [
+                { text: "模拟要点", timestamp: from, source_ids: [sourceId] },
+              ],
+            },
+          ],
+        }
+      : { overall_summary: "合并模拟摘要", tags: ["模拟"] };
   res.writeHead(200, {
     "content-type": "application/x-ndjson",
     "Access-Control-Allow-Origin": "*",
@@ -99,6 +119,8 @@ try {
       chromium.launchPersistentContext(profile, {
         channel,
         headless: true,
+        acceptDownloads: true,
+        downloadsPath: resolve(profile, "downloads"),
         viewport: { width: 1280, height: 900 },
         args: ["--enable-unsafe-extension-debugging"],
         ignoreDefaultArgs: ["--disable-extensions"],
@@ -229,21 +251,33 @@ try {
       await page.getByRole("button", { name: "恢复任务", exact: true }).click();
       await page.getByRole("heading", { name: /已完成章节/ }).waitFor();
       const partialDownload = page.waitForEvent("download");
-      await page.getByRole("button", { name: "下载文件", exact: false }).click();
+      await page
+        .getByRole("button", { name: "下载文件", exact: false })
+        .click();
       const partialPath = resolve(output, `${channel}-partial.md`);
       await (await partialDownload).saveAs(partialPath);
       assert.match(readFileSync(partialPath, "utf8"), /未完成总结/);
       const firstTitle = page.getByText("模拟章节", { exact: true }).first();
       await firstTitle.click();
       const firstCard = firstTitle.locator("..").locator("..");
-      await firstCard.evaluate((node) => { node.dataset.smokeIdentity = "stable"; });
+      await firstCard.evaluate((node) => {
+        node.dataset.smokeIdentity = "stable";
+      });
       await page
         .getByText("已完成", { exact: true })
         .waitFor({ timeout: 20000 });
-      assert.equal(await firstCard.getAttribute("data-smoke-identity"), "stable");
-      assert.equal(await firstCard.getByText("模拟章节内容", { exact: true }).count(), 0);
+      assert.equal(
+        await firstCard.getAttribute("data-smoke-identity"),
+        "stable",
+      );
+      assert.equal(
+        await firstCard.getByText("模拟章节内容", { exact: true }).count(),
+        0,
+      );
       const completeDownload = page.waitForEvent("download");
-      await page.getByRole("button", { name: "下载文件", exact: false }).click();
+      await page
+        .getByRole("button", { name: "下载文件", exact: false })
+        .click();
       const completePath = resolve(output, `${channel}-complete.md`);
       await (await completeDownload).saveAs(completePath);
       assert.match(readFileSync(completePath, "utf8"), /\?p=2&t=15/);
@@ -253,6 +287,64 @@ try {
       await page.getByRole("button", { name: "关闭", exact: true }).click();
       await page.getByRole("button", { name: "📝 总结", exact: true }).click();
       await page.getByText("已完成", { exact: true }).waitFor();
+      // Exercise optional review using the same local model and a shared budget.
+      await worker.evaluate(async () => {
+        const { settings } = await chrome.storage.local.get("settings");
+        await chrome.storage.local.set({
+          settings: { ...settings, reviewEnabled: true, reviewBudget: 3 },
+        });
+      });
+      await page.bringToFront();
+      await page
+        .getByRole("button", { name: "重新总结", exact: true })
+        .waitFor();
+      const beforeReview = modelCalls;
+      await page.getByRole("button", { name: "重新总结", exact: true }).click();
+      await page.getByText("分块总结", { exact: true }).waitFor();
+      await page
+        .getByText("已完成", { exact: true })
+        .waitFor({ timeout: 30000 });
+      assert.equal(
+        modelCalls - beforeReview,
+        6,
+        "two summary chunks + three extra calls + one merge",
+      );
+      await page.getByText("已修正，未再次复核", { exact: true }).waitFor();
+      await page.getByText("预算不足，疑点尚未修正", { exact: true }).waitFor();
+      await page.getByText("查看修改前内容", { exact: true }).click();
+      await page.getByText("查看原文", { exact: true }).first().click();
+      assert.match(
+        await page.locator("blockquote").first().innerText(),
+        /测试字幕/,
+      );
+      const reviewedDownload = page.waitForEvent("download");
+      await page
+        .getByRole("button", { name: "下载文件", exact: false })
+        .click();
+      const reviewedPath = resolve(output, `${channel}-reviewed.md`);
+      await (await reviewedDownload).saveAs(reviewedPath);
+      assert.match(readFileSync(reviewedPath, "utf8"), /已修正，未再次复核/);
+      assert.match(readFileSync(reviewedPath, "utf8"), /原文/);
+      await page.getByRole("button", { name: "历史", exact: true }).click();
+      await page
+        .getByText("模拟视频 · P2 第二部分", { exact: true })
+        .nth(1)
+        .click();
+      await page.getByText("查看原文", { exact: true }).first().click();
+      assert.match(
+        await page.locator("blockquote").first().innerText(),
+        /测试字幕/,
+      );
+      await page.screenshot({
+        path: resolve(output, `${channel}-reviewed-history.png`),
+      });
+      await page.getByRole("button", { name: "摘要", exact: true }).click();
+      await worker.evaluate(async () => {
+        const { settings } = await chrome.storage.local.get("settings");
+        await chrome.storage.local.set({
+          settings: { ...settings, reviewEnabled: false },
+        });
+      });
       // Restart the entire isolated browser after a durable chunk.
       await page.getByRole("button", { name: "重新总结", exact: true }).click();
       await page.getByText(/分块 1\/2/).waitFor({ timeout: 20000 });
@@ -285,8 +377,12 @@ try {
       const beforeResume = modelCalls;
       await page.getByRole("button", { name: "恢复任务", exact: true }).click();
       await page.getByRole("button", { name: "最小化", exact: true }).click();
-      await page.getByRole("button", { name: "恢复总结（已完成）", exact: true }).waitFor({ timeout: 20000 });
-      await page.getByRole("button", { name: "恢复总结（已完成）", exact: true }).click();
+      await page
+        .getByRole("button", { name: "恢复总结（已完成）", exact: true })
+        .waitFor({ timeout: 20000 });
+      await page
+        .getByRole("button", { name: "恢复总结（已完成）", exact: true })
+        .click();
       await page
         .getByText("已完成", { exact: true })
         .waitFor({ timeout: 20000 });
@@ -308,7 +404,9 @@ try {
       // Check the sidepanel entry tracks active video tabs as well as rendering settings.
       const panel = await context.newPage();
       // A real side panel remains visible while another video tab is active.
-      await panel.addInitScript(() => Object.defineProperty(document, "hidden", { get: () => false }));
+      await panel.addInitScript(() =>
+        Object.defineProperty(document, "hidden", { get: () => false }),
+      );
       await panel.goto(`chrome-extension://${id}/sidepanel/index.html`);
       await page.bringToFront();
       await panel
@@ -376,6 +474,10 @@ try {
           "chapter-state-preserved",
           "complete-markdown-download",
           "minimized-completion-badge",
+          "grounded-history-evidence",
+          "optional-review-budget",
+          "one-time-repair-and-original",
+          "reviewed-markdown-download",
         ],
         modelCalls,
       });

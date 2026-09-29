@@ -184,3 +184,36 @@ it.each([false, true])(
     expect(stored[0].revision).toBe(task.revision);
   },
 );
+
+it("resynchronizes after a worker startup event following a connection failure", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "document",
+    Object.assign(new EventTarget(), { hidden: false }),
+  );
+  vi.stubGlobal("window", new EventTarget());
+  const listeners = new Set<(event: unknown) => void>();
+  const send = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("worker restarting"))
+    .mockResolvedValue({ video: null, task: null });
+  vi.stubGlobal("chrome", {
+    runtime: {
+      sendMessage: send,
+      onMessage: {
+        addListener: (f: any) => listeners.add(f),
+        removeListener: (f: any) => listeners.delete(f),
+      },
+    },
+  });
+  const update = vi.fn(),
+    fail = vi.fn();
+  const stop = observeContext(update, fail);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fail).toHaveBeenCalledTimes(1);
+  listeners.forEach((listener) => listener({ type: "CONTEXT_CHANGED" }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(update).toHaveBeenCalledWith({ video: null, task: null });
+  expect(send).toHaveBeenCalledTimes(2);
+  stop();
+});

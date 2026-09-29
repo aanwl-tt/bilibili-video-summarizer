@@ -56,6 +56,19 @@ const manager = new TaskManager(
 const ready = (async () => {
   const { history } = await chrome.storage.local.get("history");
   await manager.init(history || []);
+  // Startup notifications must never prevent persisted tasks from loading.
+  void (async () => {
+    const event = { type: "CONTEXT_CHANGED" };
+    const tabs = await chrome.tabs
+      .query({ url: "https://www.bilibili.com/video/*" })
+      .catch(() => []);
+    await Promise.allSettled([
+      chrome.runtime.sendMessage(event),
+      ...tabs
+        .filter((tab) => tab.id !== undefined)
+        .map((tab) => chrome.tabs.sendMessage(tab.id!, event)),
+    ]);
+  })().catch(() => {});
 })();
 ready.catch(() => {});
 // Extension API activity keeps streaming work alive while the panel is closed.
@@ -63,7 +76,9 @@ ready.catch(() => {});
 setInterval(() => {
   if (
     [...manager.tasks.values()].some((t) =>
-      ["fetching", "chunking", "merging"].includes(t.status),
+      ["fetching", "chunking", "reviewing", "repairing", "merging"].includes(
+        t.status,
+      ),
     )
   )
     chrome.runtime.getPlatformInfo().catch(() => {});

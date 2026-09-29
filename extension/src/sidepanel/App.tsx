@@ -19,6 +19,8 @@ const labels: Record<SummaryTask["status"], string> = {
   queued: "排队中",
   fetching: "获取字幕",
   chunking: "分块总结",
+  reviewing: "复核中",
+  repairing: "修正中",
   merging: "合并摘要",
   completed: "已完成",
   failed: "失败",
@@ -252,6 +254,12 @@ export default function App({
                   marginBottom: 16,
                 }}
               >
+                {settings.reviewEnabled && !selected && (
+                  <p style={{ width: "100%", fontSize: 12 }}>
+                    本次启用复核，复核与修正额外最多{" "}
+                    {settings.reviewBudget ?? 3} 次调用。
+                  </p>
+                )}
                 <button
                   style={{
                     ...button,

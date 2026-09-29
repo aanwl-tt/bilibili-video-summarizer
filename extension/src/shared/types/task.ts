@@ -1,11 +1,14 @@
 import type { VideoMetadata, SubtitleSegment, PlannedChunk } from "./video";
 import type { SummaryResult, Chapter } from "./api";
 import type { ExtensionSettings } from "./settings";
+import type { ReviewReport } from "./review";
 
 export type TaskStatus =
   | "queued"
   | "fetching"
   | "chunking"
+  | "reviewing"
+  | "repairing"
   | "merging"
   | "completed"
   | "failed"
@@ -22,6 +25,9 @@ export interface TaskConfig {
   maxTokens: number;
   promptVersion: number;
   strategyVersion: number;
+  reviewEnabled?: boolean;
+  reviewBudget?: number;
+  reviewVersion?: number;
 }
 export interface ChunkResult {
   chapters: Chapter[];
@@ -29,6 +35,7 @@ export interface ChunkResult {
   tags: string[];
 }
 export interface SummaryTask {
+  review?: ReviewReport;
   revision?: number;
   fromCache?: boolean;
   id: string;
@@ -55,7 +62,14 @@ export interface SummaryTask {
   storageError?: boolean;
 }
 export const isActive = (s: TaskStatus) =>
-  ["queued", "fetching", "chunking", "merging"].includes(s);
+  [
+    "queued",
+    "fetching",
+    "chunking",
+    "reviewing",
+    "repairing",
+    "merging",
+  ].includes(s);
 export const videoKey = (v: Pick<VideoMetadata, "bvid" | "cid">) =>
   `${v.bvid}:${v.cid}`;
 export const cacheKey = (v: VideoMetadata, c: TaskConfig) =>
@@ -70,6 +84,9 @@ export const cacheKey = (v: VideoMetadata, c: TaskConfig) =>
     c.maxTokens,
     c.promptVersion,
     c.strategyVersion,
+    ...(c.reviewEnabled
+      ? [true, c.reviewBudget ?? 3, c.reviewVersion ?? 1]
+      : []),
   ]);
 export function matchesTask(
   video: VideoMetadata | null,

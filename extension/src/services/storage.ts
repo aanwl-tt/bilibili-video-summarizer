@@ -1,6 +1,7 @@
 import type { HistoryEntry } from "../shared/types/api";
 import type { SummaryTask } from "../shared/types/task";
 import { isActive } from "../shared/types/task";
+import { interruptReview } from "../shared/types/review";
 
 export class Repository {
   private db: Promise<IDBDatabase>;
@@ -103,6 +104,11 @@ export class Repository {
       const store = tx.objectStore("tasks");
       store.getAll().onsuccess = (e) => {
         for (const task of (e.target as IDBRequest<SummaryTask[]>).result) {
+          const pendingReview = task.review?.entries.some(
+            (entry) =>
+              entry.status === "in_flight" || entry.repair === "in_flight",
+          );
+          interruptReview(task.review);
           if (isActive(task.status))
             store.put({
               ...task,
@@ -113,6 +119,8 @@ export class Repository {
             });
           else if (Date.now() - task.updatedAt > 7 * 86400000)
             store.delete(task.id);
+          else if (pendingReview)
+            store.put({ ...task, revision: (task.revision || 0) + 1 });
         }
       };
     });

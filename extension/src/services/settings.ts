@@ -8,6 +8,8 @@ export const defaults: ExtensionSettings = {
   defaultDepth: "full_notes",
   customProviders: [],
   autoSummarize: false,
+  reviewEnabled: false,
+  reviewBudget: 3,
   providers: Object.fromEntries(
     BUILTIN_PROVIDERS.map((p) => [
       p.name,
@@ -57,6 +59,11 @@ export function snapshot(s: ExtensionSettings): TaskConfig {
     throw new Error("分块字符上限必须为 1000–12000");
   if (!Number.isInteger(maxTokens) || maxTokens < 256 || maxTokens > 16000)
     throw new Error("输出上限必须为 256–16000 tokens");
+  const reviewBudget = s.reviewBudget ?? 3;
+  if (s.reviewEnabled !== undefined && typeof s.reviewEnabled !== "boolean")
+    throw new Error("复核开关格式无效");
+  if (!Number.isInteger(reviewBudget) || reviewBudget < 1 || reviewBudget > 20)
+    throw new Error("额外调用预算必须为 1–20 次");
   return {
     provider: s.activeProvider,
     displayName: custom?.displayName || s.activeProvider,
@@ -68,5 +75,8 @@ export function snapshot(s: ExtensionSettings): TaskConfig {
     maxTokens,
     promptVersion: 4,
     strategyVersion: 3,
+    reviewEnabled: s.reviewEnabled ?? false,
+    reviewBudget,
+    reviewVersion: 1,
   };
 }

@@ -731,6 +731,45 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
       </div>
 
       {/* Default Depth */}
+      <fieldset
+        style={{
+          marginBottom: 14,
+          padding: 12,
+          border: "1px solid var(--border)",
+          borderRadius: 8,
+        }}
+      >
+        <legend>可选模型复核</legend>
+        <label style={{ display: "block", marginBottom: 8 }}>
+          <input
+            type="checkbox"
+            checked={local.reviewEnabled ?? false}
+            onChange={(e) =>
+              setLocal({ ...local, reviewEnabled: e.target.checked })
+            }
+          />{" "}
+          启用模型复核与一次修正
+        </label>
+        <label>
+          额外调用总预算（复核与修正共用，1–20 次）
+          <input
+            type="number"
+            min={1}
+            max={20}
+            value={local.reviewBudget ?? 3}
+            disabled={!local.reviewEnabled}
+            onChange={(e) =>
+              setLocal({ ...local, reviewBudget: Number(e.target.value) })
+            }
+            style={{ width: "100%" }}
+          />
+        </label>
+        <p style={{ fontSize: 12, color: "var(--text-muted)" }}>
+          默认关闭。开启后使用同一模型，每块最多复核一次、修正一次，会增加等待时间和
+          token 用量。
+          预算用完后保留尚未复核或修正的部分。仅对新建任务生效，不自动复核旧历史。
+        </p>
+      </fieldset>
       <div style={{ marginBottom: 14 }}>
         <label>
           当前提供商分块字符上限（1000–12000）
