@@ -7,8 +7,9 @@
     "dev": "node scripts/build.mjs --watch",
     "build": "tsc --noEmit && node scripts/build.mjs",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.eval.json",
+    "test": "vitest run",
+    "evaluate": "node scripts/evaluate.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",

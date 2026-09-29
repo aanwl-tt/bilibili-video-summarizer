@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": ".", "types": ["node", "chrome"] },
+  "include": ["src", "scripts/evaluate.ts"]
+}

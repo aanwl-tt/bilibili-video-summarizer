@@ -5,7 +5,8 @@
     "dev": "pnpm --filter extension dev",
     "build": "pnpm --filter extension build",
     "typecheck": "pnpm --filter extension typecheck",
-    "test": "pnpm --filter extension test"
+    "test": "pnpm --filter extension test",
+    "evaluate": "pnpm --filter extension evaluate"
   },
   "packageManager": "pnpm@11.19.0",
   "engines": {
