@@ -17,9 +17,18 @@ export class TaskManager {
   constructor(
     public repo: Repository,
     private secret: (c: TaskConfig) => Promise<string>,
-    private notify: (task: SummaryTask) => void = () => {},
+    private notify: (task: SummaryTask) => void | Promise<void> = () => {},
     private run = runSummary,
   ) {}
+  private emit(task: SummaryTask) {
+    try {
+      void Promise.resolve(this.notify(task)).catch(() => {});
+    } catch {}
+  }
+  private async writeTask(task: SummaryTask) {
+    task.revision = (task.revision || 0) + 1;
+    await this.repo.putTask(task);
+  }
   async init(legacy: Parameters<Repository["migrate"]>[0] = []) {
     await this.repo.migrate(legacy);
     await this.repo.recover();
@@ -46,7 +55,7 @@ export class TaskManager {
       if (existing) {
         if (!automatic) {
           existing.priority = 0;
-          await this.repo.putTask(existing);
+          await this.writeTask(existing);
         }
         return existing;
       }
@@ -74,9 +83,9 @@ export class TaskManager {
         coveredUntil: cached?.result.coverage?.to || 0,
         result: cached?.result,
       };
-      await this.repo.putTask(t);
+      await this.writeTask(t);
       this.tasks.set(t.id, t);
-      this.notify(t);
+      this.emit(t);
       return t;
     });
     void this.pump();
@@ -103,8 +112,8 @@ export class TaskManager {
       t.error = "已取消，已完成分块保留。正在执行的调用可能已计费。";
       t.updatedAt = Date.now();
       if (this.running === id) this.controller?.abort();
-      await this.repo.putTask(t);
-      this.notify(t);
+      await this.writeTask(t);
+      this.emit(t);
     });
   }
   async resume(id: string, config: TaskConfig) {
@@ -119,9 +128,10 @@ export class TaskManager {
           error: undefined,
           updatedAt: Date.now(),
         };
+        completed.revision = (completed.revision || 0) + 1;
         await this.repo.complete(completed);
         Object.assign(t, completed);
-        this.notify(t);
+        this.emit(t);
         return t;
       }
       if (t.cacheKey !== cacheKey(t.video, config))
@@ -132,9 +142,14 @@ export class TaskManager {
         (other) => other.cacheKey === t.cacheKey && isActive(other.status),
       );
       if (existing) {
-        await this.repo.putTask({ ...existing, priority: 0 });
+        const promoted = { ...existing, priority: 0 };
+        await this.writeTask(promoted);
         existing.priority = 0;
-        this.notify(existing);
+        existing.revision = Math.max(
+          existing.revision || 0,
+          promoted.revision || 0,
+        );
+        this.emit(existing);
         return existing;
       }
       // Publish a queued task only after its checkpoint is durable. Otherwise a
@@ -147,9 +162,9 @@ export class TaskManager {
         error: undefined,
         updatedAt: Date.now(),
       };
-      await this.repo.putTask(resumed);
+      await this.writeTask(resumed);
       Object.assign(t, resumed);
-      this.notify(t);
+      this.emit(t);
       return t;
     });
     void this.pump();
@@ -168,14 +183,14 @@ export class TaskManager {
       signal.throwIfAborted();
       task.updatedAt = Date.now();
       try {
-        await this.repo.putTask(task);
+        await this.writeTask(task);
       } catch {
         task.storageError = true;
         throw new Error(
           "本地存储失败，已暂停任务；请释放空间后恢复或导出已有结果",
         );
       }
-      this.notify(task);
+      this.emit(task);
     };
     try {
       const key = await this.secret(task.config);
@@ -185,6 +200,7 @@ export class TaskManager {
       task.status = "completed";
       task.updatedAt = Date.now();
       try {
+        task.revision = (task.revision || 0) + 1;
         await this.repo.complete(task);
       } catch {
         task.storageError = true;
@@ -199,12 +215,12 @@ export class TaskManager {
       }
       task.updatedAt = Date.now();
       try {
-        await this.repo.putTask(task);
+        await this.writeTask(task);
       } catch {
         task.storageError = true;
       }
     } finally {
-      this.notify(task);
+      this.emit(task);
       this.running = undefined;
       this.controller = undefined;
       void this.pump();

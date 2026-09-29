@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import FloatingPanel from "./components/FloatingPanel";
 import MinimizedButton from "./components/MinimizedButton";
+import { observeContext } from "../sidepanel/utils/observe-context";
+import type { SummaryTask } from "../shared/types/task";
 import App from "../sidepanel/App";
 
 // Error boundary to prevent the floating panel from white-screening
@@ -114,7 +116,24 @@ function FloatingApp() {
   const [isDark, setIsDark] = useState(
     () => window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
-  const [videoKey, setVideoKey] = useState(0);
+  const acknowledged = useRef(new Set<string>());
+  const markSeen = useCallback((task: SummaryTask) => {
+    acknowledged.current.add(task.id);
+    setHasResult(false);
+  }, []);
+  useEffect(() => {
+    if (!visible || !minimized) return;
+    return observeContext(
+      ({ task }) => {
+        setHasResult(
+          !!task &&
+            task.status === "completed" &&
+            !acknowledged.current.has(task.id),
+        );
+      },
+      () => {},
+    );
+  }, [visible, minimized]);
 
   // Apply default theme immediately (in case storage callback is delayed)
   useEffect(() => {
@@ -149,8 +168,7 @@ function FloatingApp() {
 
     // Listen for video change from content script (direct DOM event, more reliable)
     const handleVideoChanged = () => {
-      // Force App to re-mount (re-reads video + summary from storage)
-      setVideoKey((k) => k + 1);
+      setHasResult(false);
     };
     window.addEventListener(
       "bili-summarizer-video-changed",
@@ -191,7 +209,7 @@ function FloatingApp() {
   const handleRefresh = useCallback(() => {
     chrome.runtime
       .sendMessage({ type: "REFRESH_VIDEO" })
-      .then(() => setVideoKey((k) => k + 1))
+      .then(() => window.dispatchEvent(new Event("focus")))
       .catch(() => {});
   }, []);
 
@@ -200,7 +218,10 @@ function FloatingApp() {
   if (minimized) {
     return (
       <MinimizedButton
-        onRestore={() => setMinimized(false)}
+        onRestore={() => {
+          setHasResult(false);
+          setMinimized(false);
+        }}
         hasResult={hasResult}
       />
     );
@@ -215,7 +236,7 @@ function FloatingApp() {
       onRefresh={handleRefresh}
     >
       <ErrorBoundary>
-        <App key={videoKey} />
+        <App onTaskSeen={markSeen} />
       </ErrorBoundary>
     </FloatingPanel>
   );

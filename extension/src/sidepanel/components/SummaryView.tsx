@@ -1,4 +1,5 @@
 import React from "react";
+import { generateMarkdown } from "../utils/markdown";
 import type { SummaryResult, KeyPoint, Chapter } from "../../shared/types/api";
 import { formatTime } from "../utils/formatTime";
 
@@ -8,7 +9,15 @@ interface Props {
   showToast: (msg: string) => void;
 }
 
-function ChapterCard({ chapter, onSeek, depth = 0 }: { chapter: Chapter; onSeek: (t: number) => void; depth?: number }) {
+function ChapterCard({
+  chapter,
+  onSeek,
+  depth = 0,
+}: {
+  chapter: Chapter;
+  onSeek: (t: number) => void;
+  depth?: number;
+}) {
   const [expanded, setExpanded] = React.useState(true);
   const MAX_DEPTH = 3;
 
@@ -37,7 +46,14 @@ function ChapterCard({ chapter, onSeek, depth = 0 }: { chapter: Chapter; onSeek:
           userSelect: "none",
         }}
       >
-        <span style={{ fontSize: 10, color: "var(--text-muted)", transition: "transform 0.2s", transform: expanded ? "rotate(0deg)" : "rotate(-90deg)" }}>
+        <span
+          style={{
+            fontSize: 10,
+            color: "var(--text-muted)",
+            transition: "transform 0.2s",
+            transform: expanded ? "rotate(0deg)" : "rotate(-90deg)",
+          }}
+        >
           &#9660;
         </span>
         <span
@@ -61,7 +77,14 @@ function ChapterCard({ chapter, onSeek, depth = 0 }: { chapter: Chapter; onSeek:
       {/* Chapter Content */}
       {expanded && (
         <div style={{ padding: "10px 14px" }}>
-          <p style={{ color: "var(--text-secondary)", fontSize: 13, marginBottom: 8, lineHeight: 1.7 }}>
+          <p
+            style={{
+              color: "var(--text-secondary)",
+              fontSize: 13,
+              marginBottom: 8,
+              lineHeight: 1.7,
+            }}
+          >
             {chapter.summary}
           </p>
           <ul style={{ listStyle: "none", padding: 0 }}>
@@ -97,9 +120,15 @@ function ChapterCard({ chapter, onSeek, depth = 0 }: { chapter: Chapter; onSeek:
           </ul>
 
           {/* Sub-chapters */}
-          {depth < MAX_DEPTH && chapter.sub_chapters?.map((sc, i) => (
-            <ChapterCard key={`${sc.title}-${sc.start_time}-${i}`} chapter={sc} onSeek={onSeek} depth={depth + 1} />
-          ))}
+          {depth < MAX_DEPTH &&
+            chapter.sub_chapters?.map((sc, i) => (
+              <ChapterCard
+                key={`${sc.title}-${sc.start_time}-${i}`}
+                chapter={sc}
+                onSeek={onSeek}
+                depth={depth + 1}
+              />
+            ))}
         </div>
       )}
     </div>
@@ -109,11 +138,14 @@ function ChapterCard({ chapter, onSeek, depth = 0 }: { chapter: Chapter; onSeek:
 export default function SummaryView({ result, onSeek, showToast }: Props) {
   const handleCopy = () => {
     const text = generateMarkdown(result);
-    navigator.clipboard.writeText(text).then(() => {
-      showToast("已复制到剪贴板");
-    }).catch(() => {
-      showToast("复制失败");
-    });
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        showToast("已复制到剪贴板");
+      })
+      .catch(() => {
+        showToast("复制失败");
+      });
   };
 
   const handleDownload = () => {
@@ -124,31 +156,54 @@ export default function SummaryView({ result, onSeek, showToast }: Props) {
     a.href = url;
     a.download = `${result.title || "summary"}.md`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast("已下载 Markdown 文件");
   };
 
+  const partial = result.coverage?.complete === false;
   return (
-    <div className="animate-slide-up">
+    <div>
+      {partial && (
+        <p role="status">未完成总结：以下为已完成章节，尚无最终整体摘要。</p>
+      )}
       {/* Overall Summary */}
-      <div
-        style={{
-          background: "var(--bg-secondary)",
-          borderRadius: "var(--radius-md)",
-          padding: 14,
-          marginBottom: 16,
-          border: "1px solid var(--border)",
-        }}
-      >
-        <h3 style={{ fontSize: 13, fontWeight: 600, marginBottom: 8, color: "var(--text-muted)" }}>
-          &#128203; 总体摘要
-        </h3>
-        <p style={{ fontSize: 13, lineHeight: 1.7 }}>{result.overall_summary}</p>
-      </div>
+      {!partial && (
+        <div
+          style={{
+            background: "var(--bg-secondary)",
+            borderRadius: "var(--radius-md)",
+            padding: 14,
+            marginBottom: 16,
+            border: "1px solid var(--border)",
+          }}
+        >
+          <h3
+            style={{
+              fontSize: 13,
+              fontWeight: 600,
+              marginBottom: 8,
+              color: "var(--text-muted)",
+            }}
+          >
+            &#128203; 总体摘要
+          </h3>
+          <p style={{ fontSize: 13, lineHeight: 1.7 }}>
+            {result.overall_summary}
+          </p>
+        </div>
+      )}
 
       {/* Chapters */}
-      <h3 style={{ fontSize: 14, fontWeight: 600, marginBottom: 12, color: "var(--text)" }}>
-        &#128209; 章节笔记 ({result.chapters.length})
+      <h3
+        style={{
+          fontSize: 14,
+          fontWeight: 600,
+          marginBottom: 12,
+          color: "var(--text)",
+        }}
+      >
+        &#128209; {partial ? "已完成章节" : "章节笔记"} (
+        {result.chapters.length})
       </h3>
       {result.chapters.map((ch, i) => (
         <ChapterCard key={i} chapter={ch} onSeek={onSeek} />
@@ -190,7 +245,9 @@ export default function SummaryView({ result, onSeek, showToast }: Props) {
         <span>{(result.processing_time_ms / 1000).toFixed(1)}s</span>
         <span>{result.provider_used}</span>
         {(result.input_tokens != null || result.output_tokens != null) && (
-          <span>{result.input_tokens ?? 0} / {result.output_tokens ?? 0} tokens</span>
+          <span>
+            {result.input_tokens ?? 0} / {result.output_tokens ?? 0} tokens
+          </span>
         )}
       </div>
 
@@ -228,27 +285,4 @@ export default function SummaryView({ result, onSeek, showToast }: Props) {
       </div>
     </div>
   );
-}
-
-function generateMarkdown(result: SummaryResult): string {
-  let md = `# ${result.title}\n\n`;
-  md += `> ${result.overall_summary}\n\n`;
-  md += `---\n\n`;
-
-  for (const ch of result.chapters) {
-    const start = formatTime(ch.start_time);
-    const end = formatTime(ch.end_time);
-    md += `## [${start} - ${end}] ${ch.title}\n\n`;
-    md += `${ch.summary}\n\n`;
-    for (const kp of ch.key_points) {
-      md += `- [${formatTime(kp.timestamp)}] ${kp.text}\n`;
-    }
-    md += "\n";
-  }
-
-  if (result.tags.length) {
-    md += `---\n\n标签: ${result.tags.join(", ")}\n`;
-  }
-
-  return md;
 }

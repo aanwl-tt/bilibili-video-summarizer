@@ -1,3 +1,4 @@
+import { taskEvent } from "../shared/task-events";
 import { TaskManager } from "../services/task-manager";
 import { Repository } from "../services/storage";
 import { getSettings, snapshot } from "../services/settings";
@@ -19,24 +20,39 @@ const resolutions = new Map<
   { url: string; promise: Promise<VideoMetadata | null> }
 >();
 const repo = new Repository();
-const manager = new TaskManager(repo, async (config) => {
-  const s = await getSettings();
-  const p = s.providers[config.provider];
-  // Resume may use a rotated secret, but never a different endpoint/configuration.
-  if (!p) throw new Error("提供商已删除，请重新配置");
-  const check = snapshot({
-    ...s,
-    activeProvider: config.provider,
-    activeModel: config.model,
-    defaultDepth: config.depth,
-  });
-  if (check.baseUrl !== config.baseUrl || check.apiFormat !== config.apiFormat)
-    throw new Error("接口地址已变化，请创建新任务");
-  if (!p.apiKey && config.provider !== "ollama")
-    throw new Error("请先填写 API Key");
-  await requirePermission(config.baseUrl);
-  return p.apiKey;
-});
+const manager = new TaskManager(
+  repo,
+  async (config) => {
+    const s = await getSettings();
+    const p = s.providers[config.provider];
+    // Resume may use a rotated secret, but never a different endpoint/configuration.
+    if (!p) throw new Error("提供商已删除，请重新配置");
+    const check = snapshot({
+      ...s,
+      activeProvider: config.provider,
+      activeModel: config.model,
+      defaultDepth: config.depth,
+    });
+    if (
+      check.baseUrl !== config.baseUrl ||
+      check.apiFormat !== config.apiFormat
+    )
+      throw new Error("接口地址已变化，请创建新任务");
+    if (!p.apiKey && config.provider !== "ollama")
+      throw new Error("请先填写 API Key");
+    await requirePermission(config.baseUrl);
+    return p.apiKey;
+  },
+  async (task) => {
+    const event = taskEvent(task);
+    await Promise.allSettled([
+      chrome.runtime.sendMessage(event),
+      ...[...videos]
+        .filter(([, video]) => videoKey(video) === event.videoKey)
+        .map(([id]) => chrome.tabs.sendMessage(id, event)),
+    ]);
+  },
+);
 const ready = (async () => {
   const { history } = await chrome.storage.local.get("history");
   await manager.init(history || []);
@@ -89,6 +105,11 @@ function clearVideo(tabId: number) {
   if (timer) clearTimeout(timer);
   autoTimers.delete(tabId);
 }
+function notifyContextChanged() {
+  try {
+    void chrome.runtime.sendMessage({ type: "CONTEXT_CHANGED" }).catch(() => {});
+  } catch {}
+}
 function refresh(tabId: number, url: string): Promise<VideoMetadata | null> {
   const existing = resolutions.get(tabId);
   if (existing?.url === url) return existing.promise;
@@ -108,6 +129,7 @@ async function resolveContext(tabId: number, url: string) {
     if (generations.get(tabId) !== generation) return null;
     if (!video) return null;
     videos.set(tabId, video);
+    notifyContextChanged();
     await chrome.tabs
       .sendMessage(tabId, { type: "VIDEO_CONTEXT", video })
       .catch(() => {});
@@ -149,6 +171,9 @@ async function resolveContext(tabId: number, url: string) {
     return null;
   }
 }
+chrome.tabs.onActivated?.addListener(() => {
+  notifyContextChanged();
+});
 chrome.tabs.onRemoved.addListener((id) => {
   clearVideo(id);
   generations.delete(id);
@@ -158,6 +183,7 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (change.url) {
     clearVideo(id);
     generations.set(id, (generations.get(id) || 0) + 1);
+    notifyContextChanged();
     const pending = pendingSeek.get(id);
     if (pending) {
       try {
@@ -201,7 +227,11 @@ async function context(sender: chrome.runtime.MessageSender) {
   };
 }
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (sender.id !== chrome.runtime.id) return;
+  if (
+    sender.id !== chrome.runtime.id ||
+    ["TASK_UPDATED", "CONTEXT_CHANGED"].includes(msg?.type)
+  )
+    return;
   const handle = async () => {
     await ready;
     switch (msg.type) {

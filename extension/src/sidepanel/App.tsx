@@ -4,6 +4,8 @@ import type { SummaryTask } from "../shared/types/task";
 import { videoKey, isActive, matchesTask } from "../shared/types/task";
 import type { ExtensionSettings } from "../shared/types/settings";
 import type { HistoryEntry } from "../shared/types/api";
+import { partialResult } from "./utils/markdown";
+import { observeContext } from "./utils/observe-context";
 import SummaryView from "./components/SummaryView";
 import SettingsPanel from "./components/SettingsPanel";
 import HistoryPanel from "./components/HistoryPanel";
@@ -42,7 +44,9 @@ function download(value: unknown, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export default function App() {
+export default function App({
+  onTaskSeen,
+}: { onTaskSeen?: (task: SummaryTask) => void } = {}) {
   const [video, setVideo] = useState<VideoMetadata | null>(null),
     [task, setTask] = useState<SummaryTask | null>(null);
   const [settings, setSettings] = useState<ExtensionSettings | null>(null),
@@ -71,69 +75,42 @@ export default function App() {
   }, []);
   useEffect(() => {
     alive.current = true;
-    let timer: ReturnType<typeof setTimeout>;
     rpc<ExtensionSettings>({ type: "GET_SETTINGS" })
       .then((s) => {
         if (alive.current) setSettings(s);
       })
-      .catch((e) => setError(e.message));
-    loadHistory().catch((e) => setError(e.message));
-    const navigate = () => {
-      epoch.current++;
-      current.current = null;
-      setVideo(null);
-      setTask(null);
-      setError("");
-    };
-    window.addEventListener("bili-summarizer-video-changed", navigate);
-    const poll = async () => {
-      const token = epoch.current;
-      try {
-        const c = (await chrome.runtime.sendMessage({
-          type: "GET_CONTEXT",
-        })) as {
-          video: VideoMetadata | null;
-          task: SummaryTask | null;
-          error?: string;
-        };
-        if (!alive.current || token !== epoch.current) return;
-        if (!c) throw new Error("后台暂时不可用");
-        if (!c.video) {
-          current.current = null;
-          setVideo(null);
-          setTask(null);
-          if (c.error) setError(c.error);
-          return;
-        }
-        if (
-          !current.current ||
-          videoKey(current.current) !== videoKey(c.video)
-        ) {
-          epoch.current++;
-          setError("");
-        }
-        current.current = c.video;
-        setVideo(c.video);
-        if (!busyRef.current)
-          setTask(matchesTask(c.video, c.task) ? c.task : null);
-      } catch (e) {
-        if (alive.current && token === epoch.current)
-          setError(e instanceof Error ? e.message : "后台连接失败");
-      } finally {
-        if (alive.current) timer = setTimeout(poll, 1000);
+      .catch((e) => {
+        if (alive.current) setError(e.message);
+      });
+    loadHistory().catch((e) => {
+      if (alive.current) setError(e.message);
+    });
+    const stop = observeContext((c) => {
+      if (!alive.current) return;
+      const changed =
+        (current.current ? videoKey(current.current) : "") !==
+        (c.video ? videoKey(c.video) : "");
+      if (changed) {
+        epoch.current++;
+        setError("");
       }
-    };
-    void poll();
+      current.current = c.video;
+      setVideo(c.video);
+      if (changed || !busyRef.current) setTask(c.task);
+      if (c.error) setError(c.error);
+    }, setError);
     return () => {
       alive.current = false;
       epoch.current++;
-      clearTimeout(timer);
-      window.removeEventListener("bili-summarizer-video-changed", navigate);
+      stop();
     };
   }, [loadHistory]);
   useEffect(() => {
-    if (task?.status === "completed") void loadHistory().catch(() => {});
-  }, [task?.id, task?.status, loadHistory]);
+    if (task?.status === "completed") {
+      if (view === "summary") onTaskSeen?.(task);
+      void loadHistory().catch(() => {});
+    }
+  }, [task?.id, task?.status, loadHistory, onTaskSeen, view]);
   const act = async (type: string, force = false) => {
     if (!video || busy) return;
     const token = epoch.current,
@@ -156,7 +133,10 @@ export default function App() {
         setError(e instanceof Error ? e.message : "操作失败");
     } finally {
       busyRef.current = false;
-      if (alive.current) setBusy(false);
+      if (alive.current) {
+        setBusy(false);
+        window.dispatchEvent(new Event("focus"));
+      }
     }
   };
   const seek = (time: number) => {
@@ -372,9 +352,10 @@ export default function App() {
                   )}
                 </section>
               )}
-              {selected?.result && (
+              {selected && (selected.result || selected.chunks.length > 0) && (
                 <SummaryView
-                  result={selected.result}
+                  key={selected.id}
+                  result={selected.result || partialResult(selected)}
                   onSeek={seek}
                   showToast={showToast}
                 />

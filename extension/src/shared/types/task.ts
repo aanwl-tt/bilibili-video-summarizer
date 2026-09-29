@@ -29,6 +29,7 @@ export interface ChunkResult {
   tags: string[];
 }
 export interface SummaryTask {
+  revision?: number;
   fromCache?: boolean;
   id: string;
   cacheKey: string;

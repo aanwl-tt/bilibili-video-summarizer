@@ -8,9 +8,17 @@ interface Props {
 const POS_KEY = "minimizedBtnPos";
 
 export default function MinimizedButton({ onRestore, hasResult }: Props) {
-  const [pos, setPos] = useState({ x: window.innerWidth - 70, y: window.innerHeight - 70 });
+  const [pos, setPos] = useState({
+    x: window.innerWidth - 70,
+    y: window.innerHeight - 70,
+  });
   const [loaded, setLoaded] = useState(false);
-  const dragRef = useRef<{ startX: number; startY: number; startPos: { x: number; y: number }; moved: boolean } | null>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    startPos: { x: number; y: number };
+    moved: boolean;
+  } | null>(null);
   const posRef = useRef(pos);
   posRef.current = pos;
 
@@ -31,38 +39,61 @@ export default function MinimizedButton({ onRestore, hasResult }: Props) {
     chrome.storage.local.set({ [POS_KEY]: p }).catch(() => {});
   }, []);
 
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    dragRef.current = { startX: e.clientX, startY: e.clientY, startPos: { ...posRef.current }, moved: false };
-    const handleMove = (ev: MouseEvent) => {
-      if (!dragRef.current) return;
-      const dx = ev.clientX - dragRef.current.startX;
-      const dy = ev.clientY - dragRef.current.startY;
-      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragRef.current.moved = true;
-      setPos({
-        x: Math.max(0, Math.min(window.innerWidth - 50, dragRef.current.startPos.x + dx)),
-        y: Math.max(0, Math.min(window.innerHeight - 50, dragRef.current.startPos.y + dy)),
-      });
-    };
-    const handleUp = () => {
-      if (dragRef.current) {
-        savePos(posRef.current);
-        if (!dragRef.current.moved) {
-          onRestore();
+  const handleMouseDown = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      dragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        startPos: { ...posRef.current },
+        moved: false,
+      };
+      const handleMove = (ev: MouseEvent) => {
+        if (!dragRef.current) return;
+        const dx = ev.clientX - dragRef.current.startX;
+        const dy = ev.clientY - dragRef.current.startY;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragRef.current.moved = true;
+        setPos({
+          x: Math.max(
+            0,
+            Math.min(window.innerWidth - 50, dragRef.current.startPos.x + dx),
+          ),
+          y: Math.max(
+            0,
+            Math.min(window.innerHeight - 50, dragRef.current.startPos.y + dy),
+          ),
+        });
+      };
+      const handleUp = () => {
+        if (dragRef.current) {
+          savePos(posRef.current);
+          if (!dragRef.current.moved) {
+            onRestore();
+          }
         }
-      }
-      dragRef.current = null;
-      document.removeEventListener("mousemove", handleMove);
-      document.removeEventListener("mouseup", handleUp);
-    };
-    document.addEventListener("mousemove", handleMove);
-    document.addEventListener("mouseup", handleUp);
-  }, [savePos, onRestore]);
+        dragRef.current = null;
+        document.removeEventListener("mousemove", handleMove);
+        document.removeEventListener("mouseup", handleUp);
+      };
+      document.addEventListener("mousemove", handleMove);
+      document.addEventListener("mouseup", handleUp);
+    },
+    [savePos, onRestore],
+  );
 
   if (!loaded) return null;
 
   return (
     <div
+      role="button"
+      aria-label={hasResult ? "恢复总结（已完成）" : "恢复总结"}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onRestore();
+        }
+      }}
       onMouseDown={handleMouseDown}
       style={{
         position: "fixed",
@@ -93,16 +124,18 @@ export default function MinimizedButton({ onRestore, hasResult }: Props) {
     >
       <span style={{ lineHeight: 1 }}>&#128221;</span>
       {hasResult && (
-        <div style={{
-          position: "absolute",
-          top: -2,
-          right: -2,
-          width: 12,
-          height: 12,
-          borderRadius: "50%",
-          background: "#52c41a",
-          border: "2px solid #fff",
-        }} />
+        <div
+          style={{
+            position: "absolute",
+            top: -2,
+            right: -2,
+            width: 12,
+            height: 12,
+            borderRadius: "50%",
+            background: "#52c41a",
+            border: "2px solid #fff",
+          }}
+        />
       )}
     </div>
   );

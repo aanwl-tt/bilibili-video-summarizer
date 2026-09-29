@@ -107,6 +107,7 @@ export class Repository {
             store.put({
               ...task,
               status: "interrupted",
+              revision: (task.revision || 0) + 1,
               error: "后台已重启，请恢复任务。",
               updatedAt: Date.now(),
             });

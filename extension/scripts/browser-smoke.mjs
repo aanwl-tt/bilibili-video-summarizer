@@ -1,6 +1,6 @@
 // Real extension smoke test in isolated Chrome/Edge profiles; no real API keys or requests.
 // Set PLAYWRIGHT_MODULE to a Playwright module URL/path when it is not installed locally.
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
@@ -227,9 +227,26 @@ try {
       await new Promise((r) => setTimeout(r, 2200));
       assert.equal(modelCalls, callsAtCancel);
       await page.getByRole("button", { name: "恢复任务", exact: true }).click();
+      await page.getByRole("heading", { name: /已完成章节/ }).waitFor();
+      const partialDownload = page.waitForEvent("download");
+      await page.getByRole("button", { name: "下载文件", exact: false }).click();
+      const partialPath = resolve(output, `${channel}-partial.md`);
+      await (await partialDownload).saveAs(partialPath);
+      assert.match(readFileSync(partialPath, "utf8"), /未完成总结/);
+      const firstTitle = page.getByText("模拟章节", { exact: true }).first();
+      await firstTitle.click();
+      const firstCard = firstTitle.locator("..").locator("..");
+      await firstCard.evaluate((node) => { node.dataset.smokeIdentity = "stable"; });
       await page
         .getByText("已完成", { exact: true })
         .waitFor({ timeout: 20000 });
+      assert.equal(await firstCard.getAttribute("data-smoke-identity"), "stable");
+      assert.equal(await firstCard.getByText("模拟章节内容", { exact: true }).count(), 0);
+      const completeDownload = page.waitForEvent("download");
+      await page.getByRole("button", { name: "下载文件", exact: false }).click();
+      const completePath = resolve(output, `${channel}-complete.md`);
+      await (await completeDownload).saveAs(completePath);
+      assert.match(readFileSync(completePath, "utf8"), /\?p=2&t=15/);
       await page.screenshot({
         path: resolve(output, `${channel}-completed.png`),
       });
@@ -267,6 +284,9 @@ try {
       assert.equal(await page.getByText(/分块 1\/2/).count(), 1);
       const beforeResume = modelCalls;
       await page.getByRole("button", { name: "恢复任务", exact: true }).click();
+      await page.getByRole("button", { name: "最小化", exact: true }).click();
+      await page.getByRole("button", { name: "恢复总结（已完成）", exact: true }).waitFor({ timeout: 20000 });
+      await page.getByRole("button", { name: "恢复总结（已完成）", exact: true }).click();
       await page
         .getByText("已完成", { exact: true })
         .waitFor({ timeout: 20000 });
@@ -287,6 +307,8 @@ try {
       );
       // Check the sidepanel entry tracks active video tabs as well as rendering settings.
       const panel = await context.newPage();
+      // A real side panel remains visible while another video tab is active.
+      await panel.addInitScript(() => Object.defineProperty(document, "hidden", { get: () => false }));
       await panel.goto(`chrome-extension://${id}/sidepanel/index.html`);
       await page.bringToFront();
       await panel
@@ -350,6 +372,10 @@ try {
           "history-seek",
           "active-tab-switch",
           "permission-entry",
+          "partial-reading-and-export",
+          "chapter-state-preserved",
+          "complete-markdown-download",
+          "minimized-completion-badge",
         ],
         modelCalls,
       });
