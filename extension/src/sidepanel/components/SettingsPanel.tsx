@@ -20,12 +20,17 @@ interface Props {
 }
 
 const DEPTH_OPTIONS = [
-  { value: "full_notes" as const, label: "完整笔记" },
-  { value: "brief" as const, label: "简洁摘要" },
-  { value: "key_points" as const, label: "关键点" },
+  { value: "full_notes" as const, label: "完整笔记 (详细章节与要点)" },
+  { value: "brief" as const, label: "简洁摘要 (1-2句话核心提炼)" },
+  { value: "key_points" as const, label: "突出关键点与时间戳" },
 ];
 
 export default function SettingsPanel({ settings, onSave, showToast }: Props) {
+  // Page Mode: "video_settings" (Level 1) or "model_settings" (Level 2)
+  const [pageMode, setPageMode] = useState<"video_settings" | "model_settings">(
+    "video_settings",
+  );
+
   // Normalize settings so all providers are treated uniformly as custom providers
   const [local, setLocal] = useState<ExtensionSettings>(() => {
     const s = { ...settings };
@@ -100,8 +105,8 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     };
   });
 
-  // Selected provider ID or "global_preferences"
-  const [selectedTab, setSelectedTab] = useState<string>(() => {
+  // Selected provider in Level 2 (model settings)
+  const [selectedProviderId, setSelectedProviderId] = useState<string>(() => {
     return (
       settings.activeProvider ||
       (local.customProviders && local.customProviders[0]?.name) ||
@@ -109,8 +114,8 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     );
   });
 
-  // Mobile navigation state
-  const [mobileView, setMobileView] = useState<"list" | "detail">("detail");
+  // Mobile navigation state for Level 2
+  const [modelMobileView, setModelMobileView] = useState<"list" | "detail">("detail");
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== "undefined" ? window.innerWidth : 600,
   );
@@ -157,14 +162,15 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
 
   const isWide = windowWidth >= 520;
 
-  // Unified provider list (all are customizable)
+  // Unified provider list
   const unifiedProviders = useMemo(() => {
     return local.customProviders || [];
   }, [local.customProviders]);
 
+  // Current provider in Level 2
   const currentProvider = useMemo(() => {
     return (
-      unifiedProviders.find((p) => p.name === selectedTab) ||
+      unifiedProviders.find((p) => p.name === selectedProviderId) ||
       unifiedProviders[0] || {
         name: "unknown",
         displayName: "未命名",
@@ -174,7 +180,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
         apiFormat: "openai",
       }
     );
-  }, [unifiedProviders, selectedTab]);
+  }, [unifiedProviders, selectedProviderId]);
 
   const currentConfig = useMemo(() => {
     return (
@@ -193,6 +199,35 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     );
   }, [local.providers, currentProvider]);
 
+  // All available models across enabled providers for Level 1 dropdown
+  const allAvailableModels = useMemo(() => {
+    const list: {
+      providerId: string;
+      providerName: string;
+      modelId: string;
+      modelName: string;
+    }[] = [];
+
+    for (const p of unifiedProviders) {
+      const cfg = local.providers[p.name];
+      if (!cfg || !cfg.enabled) continue;
+      const models =
+        cfg.modelsConfig && cfg.modelsConfig.length > 0
+          ? cfg.modelsConfig
+          : p.modelsConfig || [];
+
+      for (const m of models) {
+        list.push({
+          providerId: p.name,
+          providerName: p.displayName,
+          modelId: m.id,
+          modelName: m.name || m.id,
+        });
+      }
+    }
+    return list;
+  }, [unifiedProviders, local.providers]);
+
   const updateProviderConfig = (
     providerName: string,
     partial: Partial<ProviderConfig>,
@@ -209,7 +244,6 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     }));
   };
 
-  // Status dot helper
   const getStatus = (p: ProviderInfo) => {
     const cfg = local.providers[p.name];
     if (!cfg || !cfg.enabled) return "gray";
@@ -274,7 +308,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
       activeModel: defaultModel,
     }));
 
-    setSelectedTab(id);
+    setSelectedProviderId(id);
     setShowAddModal(false);
     showToast?.(`已添加供应商 ${newProviderForm.name}`);
   };
@@ -302,8 +336,8 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
         prev.activeProvider === providerId ? fallbackModel : prev.activeModel,
     }));
 
-    if (selectedTab === providerId) {
-      setSelectedTab(fallbackActive || "global_preferences");
+    if (selectedProviderId === providerId) {
+      setSelectedProviderId(fallbackActive);
     }
     showToast?.("已删除供应商");
   };
@@ -337,7 +371,6 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
 
   // Test individual model connectivity
   const handleTestModel = (model: ModelItemConfig) => {
-    const pInfo = currentProvider;
     const pCfg = currentConfig;
     const baseUrl = (pCfg.baseUrl || "").trim();
 
@@ -492,19 +525,387 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     showToast?.("已删除模型");
   };
 
-  // Select active model
-  const handleSelectActiveModel = (modelId: string) => {
+  // Level 1: Switch active model directly from dropdown
+  const handleActiveModelSelectChange = (combined: string) => {
+    const [pId, mId] = combined.split(":::");
+    if (!pId || !mId) return;
+
     setLocal((prev) => ({
       ...prev,
-      activeProvider: currentProvider.name,
-      activeModel: modelId,
+      activeProvider: pId,
+      activeModel: mId,
     }));
-    updateProviderConfig(currentProvider.name, {
-      defaultModel: modelId,
+    updateProviderConfig(pId, {
+      defaultModel: mId,
     });
-    showToast?.(`已选择 ${modelId} 作为默认总结模型`);
+    showToast?.(`已切换当前模型为 ${mId}`);
   };
 
+  // ==========================================
+  // LEVEL 1: 视频总结设置页面 (首屏)
+  // ==========================================
+  if (pageMode === "video_settings") {
+    return (
+      <div
+        className="animate-fadeIn"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 14,
+          color: "var(--text)",
+          marginBottom: 20,
+        }}
+      >
+        {/* Header */}
+        <div
+          style={{
+            borderBottom: "1px solid var(--border)",
+            paddingBottom: 8,
+          }}
+        >
+          <h3
+            style={{
+              fontSize: 15,
+              fontWeight: 600,
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              margin: 0,
+            }}
+          >
+            <span>&#9881;</span> 视频总结设置
+          </h3>
+          <p
+            style={{
+              fontSize: 11,
+              color: "var(--text-muted)",
+              margin: "3px 0 0 0",
+            }}
+          >
+            设置日常视频总结行为，大模型接口配置请点击下方卡片进入
+          </p>
+        </div>
+
+        {/* 1. 当前总结使用模型 (快速切换) */}
+        <div
+          style={{
+            padding: "12px 14px",
+            background: "var(--bg-secondary)",
+            borderRadius: 8,
+            border: "1px solid var(--border)",
+          }}
+        >
+          <div
+            style={{
+              fontSize: 13,
+              fontWeight: 600,
+              marginBottom: 4,
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <span>🤖</span> 当前使用的模型
+          </div>
+          <p
+            style={{
+              fontSize: 11,
+              color: "var(--text-muted)",
+              margin: "0 0 8px 0",
+            }}
+          >
+            执行总结任务时默认调用的供应商与模型
+          </p>
+
+          <select
+            value={`${local.activeProvider}:::${local.activeModel}`}
+            onChange={(e) => handleActiveModelSelectChange(e.target.value)}
+            style={{
+              width: "100%",
+              padding: "8px 10px",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              background: "var(--bg)",
+              color: "var(--text)",
+              fontSize: 13,
+              fontWeight: 500,
+            }}
+          >
+            {unifiedProviders.map((p) => {
+              const cfg = local.providers[p.name];
+              const models =
+                cfg?.modelsConfig && cfg.modelsConfig.length > 0
+                  ? cfg.modelsConfig
+                  : p.modelsConfig || [];
+
+              return (
+                <optgroup key={p.name} label={p.displayName}>
+                  {models.map((m) => (
+                    <option key={m.id} value={`${p.name}:::${m.id}`}>
+                      {m.name ? `${m.name} (${m.id})` : m.id}
+                    </option>
+                  ))}
+                </optgroup>
+              );
+            })}
+          </select>
+        </div>
+
+        {/* 2. 自动总结开关 */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "12px 14px",
+            background: "var(--bg-secondary)",
+            borderRadius: 8,
+            border: "1px solid var(--border)",
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 2 }}>
+              自动总结
+            </div>
+            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              打开 B 站视频 5 秒后自动启动生成笔记
+            </div>
+          </div>
+          <div
+            onClick={() =>
+              setLocal({ ...local, autoSummarize: !local.autoSummarize })
+            }
+            style={{
+              width: 40,
+              height: 22,
+              borderRadius: 11,
+              background: local.autoSummarize
+                ? "var(--primary)"
+                : "var(--border)",
+              cursor: "pointer",
+              position: "relative",
+              transition: "background 0.2s ease",
+            }}
+          >
+            <div
+              style={{
+                width: 18,
+                height: 18,
+                borderRadius: "50%",
+                background: "#fff",
+                position: "absolute",
+                top: 2,
+                left: local.autoSummarize ? 20 : 2,
+                transition: "left 0.2s ease",
+                boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
+              }}
+            />
+          </div>
+        </div>
+
+        {/* 3. 默认总结深度 */}
+        <div>
+          <label
+            style={{
+              display: "block",
+              fontSize: 12,
+              color: "var(--text-secondary)",
+              marginBottom: 6,
+              fontWeight: 500,
+            }}
+          >
+            默认总结深度
+          </label>
+          <select
+            value={local.defaultDepth}
+            onChange={(e) =>
+              setLocal({
+                ...local,
+                defaultDepth: e.target.value as any,
+              })
+            }
+            style={{
+              width: "100%",
+              padding: "8px 10px",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              background: "var(--bg)",
+              color: "var(--text)",
+              fontSize: 13,
+            }}
+          >
+            {DEPTH_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* 4. 可选模型复核与修正 */}
+        <fieldset
+          style={{
+            padding: 12,
+            border: "1px solid var(--border)",
+            borderRadius: 8,
+            background: "var(--bg-secondary)",
+          }}
+        >
+          <legend
+            style={{
+              fontSize: 12,
+              fontWeight: 600,
+              padding: "0 6px",
+              color: "var(--text-secondary)",
+            }}
+          >
+            可选模型复核与修正
+          </legend>
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              marginBottom: 10,
+              fontSize: 13,
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={local.reviewEnabled ?? false}
+              onChange={(e) =>
+                setLocal({ ...local, reviewEnabled: e.target.checked })
+              }
+            />
+            启用模型复核与一次修正
+          </label>
+          <div style={{ marginBottom: 6 }}>
+            <label
+              style={{
+                display: "block",
+                fontSize: 12,
+                color: "var(--text-muted)",
+                marginBottom: 4,
+              }}
+            >
+              额外调用总预算 (复核与修正共用，1–20 次)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={20}
+              value={local.reviewBudget ?? 3}
+              disabled={!local.reviewEnabled}
+              onChange={(e) =>
+                setLocal({
+                  ...local,
+                  reviewBudget: Number(e.target.value),
+                })
+              }
+              style={{
+                width: "100%",
+                padding: "6px 10px",
+                border: "1px solid var(--border)",
+                borderRadius: 6,
+                background: "var(--bg)",
+                color: "var(--text)",
+                fontSize: 13,
+                opacity: local.reviewEnabled ? 1 : 0.6,
+              }}
+            />
+          </div>
+          <p
+            style={{
+              fontSize: 11,
+              color: "var(--text-muted)",
+              margin: "6px 0 0 0",
+            }}
+          >
+            默认关闭。开启后将使用同一模型核验各章节，会增加等待时间与 Token 用量。
+          </p>
+        </fieldset>
+
+        {/* 5. 跨入 Level 2 的入口卡片 */}
+        <div
+          onClick={() => {
+            setPageMode("model_settings");
+            setModelMobileView("detail");
+          }}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "14px 16px",
+            background: "var(--primary-light)",
+            border: "1px solid var(--primary)",
+            borderRadius: 8,
+            cursor: "pointer",
+            transition: "all 0.2s ease",
+            boxShadow: "0 2px 6px rgba(251, 114, 153, 0.12)",
+          }}
+        >
+          <div>
+            <div
+              style={{
+                fontSize: 14,
+                fontWeight: 600,
+                color: "var(--primary-dark)",
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                marginBottom: 3,
+              }}
+            >
+              <span>⚙️</span> 大模型服务与接口设置
+            </div>
+            <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+              已配置 {unifiedProviders.length} 个供应商 · 支持自定义 Base URL、Key、测速与推理参数映射
+            </div>
+          </div>
+          <div
+            style={{
+              fontSize: 16,
+              color: "var(--primary)",
+              fontWeight: 600,
+              marginLeft: 12,
+            }}
+          >
+            进入 &#10140;
+          </div>
+        </div>
+
+        {/* Save Settings */}
+        <div style={{ marginTop: 4 }}>
+          <button
+            type="button"
+            onClick={() => {
+              onSave(local);
+              showToast?.("设置已成功保存！");
+            }}
+            style={{
+              width: "100%",
+              padding: "10px 0",
+              background: "var(--primary)",
+              border: "none",
+              borderRadius: 8,
+              color: "#fff",
+              fontSize: 14,
+              fontWeight: 600,
+              cursor: "pointer",
+              boxShadow: "0 4px 12px rgba(251, 114, 153, 0.25)",
+            }}
+          >
+            &#128190; 保存视频设置
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ==========================================
+  // LEVEL 2: 大模型配置中心 (第二页)
+  // ==========================================
   return (
     <div
       className="animate-fadeIn"
@@ -516,7 +917,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
         marginBottom: 20,
       }}
     >
-      {/* Top Header */}
+      {/* Level 2 Top Header */}
       <div
         style={{
           display: "flex",
@@ -526,28 +927,37 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
           paddingBottom: 10,
         }}
       >
-        <div>
-          <h3
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <button
+            type="button"
+            onClick={() => setPageMode("video_settings")}
             style={{
-              fontSize: 15,
-              fontWeight: 600,
               display: "flex",
               alignItems: "center",
-              gap: 6,
-              margin: 0,
+              gap: 4,
+              background: "var(--bg-secondary)",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              padding: "4px 10px",
+              fontSize: 12,
+              fontWeight: 500,
+              color: "var(--text)",
+              cursor: "pointer",
             }}
           >
-            <span>&#9881;</span> 模型设置
-          </h3>
-          <p
-            style={{
-              fontSize: 11,
-              color: "var(--text-muted)",
-              margin: "3px 0 0 0",
-            }}
-          >
-            所有供应商均可自由增删与定制，支持 OpenAI、Anthropic 与 Ollama 格式
-          </p>
+            &larr; 返回视频设置
+          </button>
+          <div>
+            <h3
+              style={{
+                fontSize: 14,
+                fontWeight: 600,
+                margin: 0,
+              }}
+            >
+              大模型配置中心
+            </h3>
+          </div>
         </div>
         <div>
           <button
@@ -567,13 +977,13 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               display: "flex",
               alignItems: "center",
               gap: 4,
-              padding: "5px 12px",
-              background: "var(--bg-secondary)",
-              border: "1px solid var(--border)",
+              padding: "4px 10px",
+              background: "var(--primary)",
+              border: "none",
               borderRadius: 6,
               fontSize: 12,
               fontWeight: 500,
-              color: "var(--text)",
+              color: "#fff",
               cursor: "pointer",
             }}
           >
@@ -592,10 +1002,10 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
         }}
       >
         {/* Left Column: Unified Provider List */}
-        {(isWide || mobileView === "list") && (
+        {(isWide || modelMobileView === "list") && (
           <div
             style={{
-              width: isWide ? 190 : "100%",
+              width: isWide ? 180 : "100%",
               flexShrink: 0,
               background: "var(--bg-secondary)",
               borderRadius: 8,
@@ -603,7 +1013,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               padding: "8px 6px",
               display: "flex",
               flexDirection: "column",
-              gap: 6,
+              gap: 4,
             }}
           >
             <div
@@ -613,24 +1023,23 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                 color: "var(--text-muted)",
                 padding: "4px 8px",
                 textTransform: "uppercase",
-                letterSpacing: 0.5,
               }}
             >
-              模型供应商 ({unifiedProviders.length})
+              供应商列表 ({unifiedProviders.length})
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               {unifiedProviders.map((p) => {
                 const status = getStatus(p);
-                const isSelected = selectedTab === p.name;
+                const isSelected = selectedProviderId === p.name;
                 const isCurrentActive = local.activeProvider === p.name;
 
                 return (
                   <div
                     key={p.name}
                     onClick={() => {
-                      setSelectedTab(p.name);
-                      setMobileView("detail");
+                      setSelectedProviderId(p.name);
+                      setModelMobileView("detail");
                     }}
                     style={{
                       display: "flex",
@@ -679,7 +1088,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                     </span>
                     {isCurrentActive && (
                       <span
-                        title="当前用于总结"
+                        title="当前生效模型所在的供应商"
                         style={{
                           fontSize: 10,
                           color: "var(--primary)",
@@ -706,54 +1115,11 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                 </div>
               )}
             </div>
-
-            {/* Global Preferences Entry */}
-            <div
-              style={{
-                marginTop: "auto",
-                borderTop: "1px solid var(--border)",
-                paddingTop: 8,
-              }}
-            >
-              <div
-                onClick={() => {
-                  setSelectedTab("global_preferences");
-                  setMobileView("detail");
-                }}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  padding: "7px 10px",
-                  borderRadius: 6,
-                  cursor: "pointer",
-                  background:
-                    selectedTab === "global_preferences"
-                      ? "var(--bg-card)"
-                      : "transparent",
-                  border:
-                    selectedTab === "global_preferences"
-                      ? "1px solid var(--primary)"
-                      : "1px solid transparent",
-                }}
-              >
-                <span style={{ fontSize: 13 }}>⚙️</span>
-                <span
-                  style={{
-                    fontSize: 12,
-                    fontWeight:
-                      selectedTab === "global_preferences" ? 600 : 400,
-                  }}
-                >
-                  全局偏好与复核
-                </span>
-              </div>
-            </div>
           </div>
         )}
 
-        {/* Right Column: Selected Tab Detail */}
-        {(isWide || mobileView === "detail") && (
+        {/* Right Column: Selected Provider Detail */}
+        {(isWide || modelMobileView === "detail") && (
           <div
             style={{
               flex: 1,
@@ -766,11 +1132,11 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               gap: 14,
             }}
           >
-            {/* Mobile Back Button */}
+            {/* Mobile Back Button to list */}
             {!isWide && (
               <button
                 type="button"
-                onClick={() => setMobileView("list")}
+                onClick={() => setModelMobileView("list")}
                 style={{
                   alignSelf: "flex-start",
                   display: "flex",
@@ -788,389 +1154,292 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               </button>
             )}
 
-            {selectedTab === "global_preferences" ? (
-              /* Global Preferences Panel */
-              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                <div style={{ fontWeight: 600, fontSize: 14 }}>
-                  ⚙️ 全局总结偏好与复核设置
-                </div>
-
-                {/* 自动总结 */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "10px 14px",
-                    background: "var(--bg-secondary)",
-                    borderRadius: 8,
-                    border: "1px solid var(--border)",
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 2 }}>
-                      自动总结
-                    </div>
-                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                      打开视频 5 秒后自动开始总结任务
-                    </div>
-                  </div>
+            {/* Provider Header: Title, Rename, Enable Switch, Delete */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                borderBottom: "1px solid var(--border)",
+                paddingBottom: 10,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  flex: 1,
+                  minWidth: 0,
+                }}
+              >
+                <span style={{ fontSize: 16 }}>⬡</span>
+                {!isRenaming ? (
                   <div
-                    onClick={() =>
-                      setLocal({ ...local, autoSummarize: !local.autoSummarize })
-                    }
-                    style={{
-                      width: 40,
-                      height: 22,
-                      borderRadius: 11,
-                      background: local.autoSummarize
-                        ? "var(--primary)"
-                        : "var(--border)",
-                      cursor: "pointer",
-                      position: "relative",
-                      transition: "background 0.2s ease",
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: 18,
-                        height: 18,
-                        borderRadius: "50%",
-                        background: "#fff",
-                        position: "absolute",
-                        top: 2,
-                        left: local.autoSummarize ? 20 : 2,
-                        transition: "left 0.2s ease",
-                        boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
-                      }}
-                    />
-                  </div>
-                </div>
-
-                {/* 默认总结深度 */}
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: 12,
-                      color: "var(--text-secondary)",
-                      marginBottom: 6,
-                      fontWeight: 500,
-                    }}
-                  >
-                    默认总结深度
-                  </label>
-                  <select
-                    value={local.defaultDepth}
-                    onChange={(e) =>
-                      setLocal({
-                        ...local,
-                        defaultDepth: e.target.value as any,
-                      })
-                    }
-                    style={{
-                      width: "100%",
-                      padding: "8px 10px",
-                      border: "1px solid var(--border)",
-                      borderRadius: 6,
-                      background: "var(--bg)",
-                      color: "var(--text)",
-                      fontSize: 13,
-                    }}
-                  >
-                    {DEPTH_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* 可选模型复核 */}
-                <fieldset
-                  style={{
-                    padding: 12,
-                    border: "1px solid var(--border)",
-                    borderRadius: 8,
-                    background: "var(--bg-secondary)",
-                  }}
-                >
-                  <legend
-                    style={{
-                      fontSize: 12,
-                      fontWeight: 600,
-                      padding: "0 6px",
-                      color: "var(--text-secondary)",
-                    }}
-                  >
-                    可选模型复核与修正
-                  </legend>
-                  <label
                     style={{
                       display: "flex",
                       alignItems: "center",
-                      gap: 8,
-                      marginBottom: 10,
-                      fontSize: 13,
-                      cursor: "pointer",
+                      gap: 6,
+                      overflow: "hidden",
                     }}
                   >
-                    <input
-                      type="checkbox"
-                      checked={local.reviewEnabled ?? false}
-                      onChange={(e) =>
-                        setLocal({ ...local, reviewEnabled: e.target.checked })
-                      }
-                    />
-                    启用模型复核与一次修正
-                  </label>
-                  <div style={{ marginBottom: 6 }}>
-                    <label
+                    <span
                       style={{
-                        display: "block",
-                        fontSize: 12,
-                        color: "var(--text-muted)",
-                        marginBottom: 4,
+                        fontSize: 15,
+                        fontWeight: 600,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
                       }}
                     >
-                      额外调用总预算 (复核与修正共用，1–20 次)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={local.reviewBudget ?? 3}
-                      disabled={!local.reviewEnabled}
-                      onChange={(e) =>
-                        setLocal({
-                          ...local,
-                          reviewBudget: Number(e.target.value),
-                        })
-                      }
-                      style={{
-                        width: "100%",
-                        padding: "6px 10px",
-                        border: "1px solid var(--border)",
-                        borderRadius: 6,
-                        background: "var(--bg)",
-                        color: "var(--text)",
-                        fontSize: 13,
-                        opacity: local.reviewEnabled ? 1 : 0.6,
-                      }}
-                    />
-                  </div>
-                  <p
-                    style={{
-                      fontSize: 11,
-                      color: "var(--text-muted)",
-                      margin: "6px 0 0 0",
-                    }}
-                  >
-                    默认关闭。开启后将使用同一模型核验各章节，会增加等待时间与 Token 用量。
-                  </p>
-                </fieldset>
-              </div>
-            ) : (
-              /* Unified Provider Settings */
-              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                {/* Provider Header: Title, Rename, Enable Switch, Delete */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    borderBottom: "1px solid var(--border)",
-                    paddingBottom: 10,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 8,
-                      flex: 1,
-                      minWidth: 0,
-                    }}
-                  >
-                    <span style={{ fontSize: 16 }}>⬡</span>
-                    {!isRenaming ? (
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 6,
-                          overflow: "hidden",
-                        }}
-                      >
-                        <span
-                          style={{
-                            fontSize: 15,
-                            fontWeight: 600,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {currentProvider.displayName}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRenameValue(currentProvider.displayName);
-                            setIsRenaming(true);
-                          }}
-                          title="修改名称"
-                          style={{
-                            background: "none",
-                            border: "none",
-                            color: "var(--text-muted)",
-                            fontSize: 12,
-                            cursor: "pointer",
-                            padding: 2,
-                          }}
-                        >
-                          ✏️
-                        </button>
-                      </div>
-                    ) : (
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <input
-                          type="text"
-                          value={renameValue}
-                          onChange={(e) => setRenameValue(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") handleSaveRename();
-                          }}
-                          style={{
-                            padding: "3px 8px",
-                            fontSize: 13,
-                            borderRadius: 4,
-                            border: "1px solid var(--primary)",
-                            background: "var(--bg)",
-                            color: "var(--text)",
-                          }}
-                          autoFocus
-                        />
-                        <button
-                          type="button"
-                          onClick={handleSaveRename}
-                          style={{
-                            padding: "3px 8px",
-                            fontSize: 11,
-                            background: "var(--primary)",
-                            color: "#fff",
-                            border: "none",
-                            borderRadius: 4,
-                            cursor: "pointer",
-                          }}
-                        >
-                          保存
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setIsRenaming(false)}
-                          style={{
-                            padding: "3px 8px",
-                            fontSize: 11,
-                            background: "none",
-                            border: "1px solid var(--border)",
-                            color: "var(--text)",
-                            borderRadius: 4,
-                            cursor: "pointer",
-                          }}
-                        >
-                          取消
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Actions: Enable Toggle & Delete */}
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 12,
-                      flexShrink: 0,
-                    }}
-                  >
-                    <div
-                      onClick={() =>
-                        updateProviderConfig(currentProvider.name, {
-                          enabled: !currentConfig.enabled,
-                        })
-                      }
-                      title={currentConfig.enabled ? "已启用" : "已停用"}
-                      style={{
-                        width: 36,
-                        height: 20,
-                        borderRadius: 10,
-                        background: currentConfig.enabled
-                          ? "var(--primary)"
-                          : "var(--border)",
-                        cursor: "pointer",
-                        position: "relative",
-                        transition: "background 0.2s ease",
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: 16,
-                          height: 16,
-                          borderRadius: "50%",
-                          background: "#fff",
-                          position: "absolute",
-                          top: 2,
-                          left: currentConfig.enabled ? 18 : 2,
-                          transition: "left 0.2s ease",
-                          boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
-                        }}
-                      />
-                    </div>
-
+                      {currentProvider.displayName}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => handleDeleteProvider(currentProvider.name)}
-                      title="删除该供应商"
+                      onClick={() => {
+                        setRenameValue(currentProvider.displayName);
+                        setIsRenaming(true);
+                      }}
+                      title="修改名称"
                       style={{
                         background: "none",
                         border: "none",
-                        color: "var(--error)",
-                        fontSize: 14,
+                        color: "var(--text-muted)",
+                        fontSize: 12,
                         cursor: "pointer",
-                        padding: "2px 4px",
+                        padding: 2,
                       }}
                     >
-                      &#128465;
+                      ✏️
                     </button>
                   </div>
+                ) : (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <input
+                      type="text"
+                      value={renameValue}
+                      onChange={(e) => setRenameValue(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleSaveRename();
+                      }}
+                      style={{
+                        padding: "3px 8px",
+                        fontSize: 13,
+                        borderRadius: 4,
+                        border: "1px solid var(--primary)",
+                        background: "var(--bg)",
+                        color: "var(--text)",
+                      }}
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveRename}
+                      style={{
+                        padding: "3px 8px",
+                        fontSize: 11,
+                        background: "var(--primary)",
+                        color: "#fff",
+                        border: "none",
+                        borderRadius: 4,
+                        cursor: "pointer",
+                      }}
+                    >
+                      保存
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsRenaming(false)}
+                      style={{
+                        padding: "3px 8px",
+                        fontSize: 11,
+                        background: "none",
+                        border: "1px solid var(--border)",
+                        color: "var(--text)",
+                        borderRadius: 4,
+                        cursor: "pointer",
+                      }}
+                    >
+                      取消
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Actions: Enable Toggle & Delete */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 12,
+                  flexShrink: 0,
+                }}
+              >
+                <div
+                  onClick={() =>
+                    updateProviderConfig(currentProvider.name, {
+                      enabled: !currentConfig.enabled,
+                    })
+                  }
+                  title={currentConfig.enabled ? "已启用" : "已停用"}
+                  style={{
+                    width: 36,
+                    height: 20,
+                    borderRadius: 10,
+                    background: currentConfig.enabled
+                      ? "var(--primary)"
+                      : "var(--border)",
+                    cursor: "pointer",
+                    position: "relative",
+                    transition: "background 0.2s ease",
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 16,
+                      height: 16,
+                      borderRadius: "50%",
+                      background: "#fff",
+                      position: "absolute",
+                      top: 2,
+                      left: currentConfig.enabled ? 18 : 2,
+                      transition: "left 0.2s ease",
+                      boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
+                    }}
+                  />
                 </div>
 
-                {/* Base URL */}
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: 12,
-                      color: "var(--text-secondary)",
-                      marginBottom: 4,
-                      fontWeight: 500,
-                    }}
-                  >
-                    Base URL
-                  </label>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteProvider(currentProvider.name)}
+                  title="删除该供应商"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: "var(--error)",
+                    fontSize: 14,
+                    cursor: "pointer",
+                    padding: "2px 4px",
+                  }}
+                >
+                  &#128465;
+                </button>
+              </div>
+            </div>
+
+            {/* Base URL */}
+            <div>
+              <label
+                style={{
+                  display: "block",
+                  fontSize: 12,
+                  color: "var(--text-secondary)",
+                  marginBottom: 4,
+                  fontWeight: 500,
+                }}
+              >
+                Base URL
+              </label>
+              <input
+                type="text"
+                value={currentConfig.baseUrl || ""}
+                onChange={(e) =>
+                  updateProviderConfig(currentProvider.name, {
+                    baseUrl: e.target.value,
+                  })
+                }
+                placeholder="https://api.openai.com/v1"
+                style={{
+                  width: "100%",
+                  padding: "8px 10px",
+                  border: "1px solid var(--border)",
+                  borderRadius: 6,
+                  background: "var(--bg)",
+                  color: "var(--text)",
+                  fontSize: 13,
+                }}
+              />
+            </div>
+
+            {/* API 格式 */}
+            <div>
+              <label
+                style={{
+                  display: "block",
+                  fontSize: 12,
+                  color: "var(--text-secondary)",
+                  marginBottom: 4,
+                  fontWeight: 500,
+                }}
+              >
+                API 格式
+              </label>
+              <select
+                value={currentConfig.apiFormat || "openai"}
+                onChange={(e) => {
+                  const fmt = e.target.value as
+                    | "openai"
+                    | "anthropic"
+                    | "ollama";
+                  updateProviderConfig(currentProvider.name, {
+                    apiFormat: fmt,
+                  });
+                  setLocal((prev) => ({
+                    ...prev,
+                    customProviders: (prev.customProviders || []).map((cp) =>
+                      cp.name === currentProvider.name
+                        ? { ...cp, apiFormat: fmt }
+                        : cp,
+                    ),
+                  }));
+                }}
+                style={{
+                  width: "100%",
+                  padding: "8px 10px",
+                  border: "1px solid var(--border)",
+                  borderRadius: 6,
+                  background: "var(--bg)",
+                  color: "var(--text)",
+                  fontSize: 13,
+                }}
+              >
+                <option value="openai">
+                  OpenAI 兼容 (Chat Completions /chat/completions)
+                </option>
+                <option value="anthropic">
+                  Anthropic Messages (/v1/messages)
+                </option>
+                <option value="ollama">Ollama (/api/chat)</option>
+              </select>
+            </div>
+
+            {/* API Key */}
+            {currentConfig.apiFormat !== "ollama" && (
+              <div>
+                <label
+                  style={{
+                    display: "block",
+                    fontSize: 12,
+                    color: "var(--text-secondary)",
+                    marginBottom: 4,
+                    fontWeight: 500,
+                  }}
+                >
+                  API Key
+                </label>
+                <div style={{ position: "relative" }}>
                   <input
-                    type="text"
-                    value={currentConfig.baseUrl || ""}
+                    type={showApiKey ? "text" : "password"}
+                    value={currentConfig.apiKey || ""}
                     onChange={(e) =>
                       updateProviderConfig(currentProvider.name, {
-                        baseUrl: e.target.value,
+                        apiKey: e.target.value,
                       })
                     }
-                    placeholder="https://api.openai.com/v1"
+                    placeholder="sk-..."
                     style={{
                       width: "100%",
-                      padding: "8px 10px",
+                      padding: "8px 32px 8px 10px",
                       border: "1px solid var(--border)",
                       borderRadius: 6,
                       background: "var(--bg)",
@@ -1178,390 +1447,310 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                       fontSize: 13,
                     }}
                   />
-                </div>
-
-                {/* API 格式 */}
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: 12,
-                      color: "var(--text-secondary)",
-                      marginBottom: 4,
-                      fontWeight: 500,
-                    }}
-                  >
-                    API 格式
-                  </label>
-                  <select
-                    value={currentConfig.apiFormat || "openai"}
-                    onChange={(e) => {
-                      const fmt = e.target.value as
-                        | "openai"
-                        | "anthropic"
-                        | "ollama";
-                      updateProviderConfig(currentProvider.name, {
-                        apiFormat: fmt,
-                      });
-                      setLocal((prev) => ({
-                        ...prev,
-                        customProviders: (prev.customProviders || []).map((cp) =>
-                          cp.name === currentProvider.name
-                            ? { ...cp, apiFormat: fmt }
-                            : cp,
-                        ),
-                      }));
-                    }}
-                    style={{
-                      width: "100%",
-                      padding: "8px 10px",
-                      border: "1px solid var(--border)",
-                      borderRadius: 6,
-                      background: "var(--bg)",
-                      color: "var(--text)",
-                      fontSize: 13,
-                    }}
-                  >
-                    <option value="openai">
-                      OpenAI 兼容 (Chat Completions /chat/completions)
-                    </option>
-                    <option value="anthropic">
-                      Anthropic Messages (/v1/messages)
-                    </option>
-                    <option value="ollama">Ollama (/api/chat)</option>
-                  </select>
-                </div>
-
-                {/* API Key */}
-                {currentConfig.apiFormat !== "ollama" && (
-                  <div>
-                    <label
-                      style={{
-                        display: "block",
-                        fontSize: 12,
-                        color: "var(--text-secondary)",
-                        marginBottom: 4,
-                        fontWeight: 500,
-                      }}
-                    >
-                      API Key
-                    </label>
-                    <div style={{ position: "relative" }}>
-                      <input
-                        type={showApiKey ? "text" : "password"}
-                        value={currentConfig.apiKey || ""}
-                        onChange={(e) =>
-                          updateProviderConfig(currentProvider.name, {
-                            apiKey: e.target.value,
-                          })
-                        }
-                        placeholder="sk-..."
-                        style={{
-                          width: "100%",
-                          padding: "8px 32px 8px 10px",
-                          border: "1px solid var(--border)",
-                          borderRadius: 6,
-                          background: "var(--bg)",
-                          color: "var(--text)",
-                          fontSize: 13,
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowApiKey(!showApiKey)}
-                        style={{
-                          position: "absolute",
-                          right: 8,
-                          top: "50%",
-                          transform: "translateY(-50%)",
-                          background: "none",
-                          border: "none",
-                          color: "var(--text-muted)",
-                          fontSize: 14,
-                          cursor: "pointer",
-                          padding: 2,
-                        }}
-                        title={showApiKey ? "隐藏密钥" : "显示明文"}
-                      >
-                        {showApiKey ? "👁️" : "👁"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Model List Header */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    marginTop: 6,
-                    borderTop: "1px solid var(--border)",
-                    paddingTop: 12,
-                  }}
-                >
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>模型列表</div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setEditingModel(null);
-                      setIsModelModalOpen(true);
-                    }}
+                    onClick={() => setShowApiKey(!showApiKey)}
                     style={{
-                      padding: "4px 10px",
-                      borderRadius: 6,
-                      background: "var(--bg-secondary)",
-                      border: "1px solid var(--border)",
-                      fontSize: 12,
-                      fontWeight: 500,
-                      color: "var(--text)",
+                      position: "absolute",
+                      right: 8,
+                      top: "50%",
+                      transform: "translateY(-50%)",
+                      background: "none",
+                      border: "none",
+                      color: "var(--text-muted)",
+                      fontSize: 14,
                       cursor: "pointer",
+                      padding: 2,
                     }}
+                    title={showApiKey ? "隐藏密钥" : "显示明文"}
                   >
-                    + 添加模型
+                    {showApiKey ? "👁️" : "👁"}
                   </button>
-                </div>
-
-                {/* Models Cards List */}
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {(currentConfig.modelsConfig || []).map((model) => {
-                    const isActive =
-                      local.activeProvider === currentProvider.name &&
-                      local.activeModel === model.id;
-                    const test = testStatus[model.id];
-
-                    // Determine tags
-                    const ctxTag =
-                      (model.contextWindow || 0) >= 1000000
-                        ? "1M"
-                        : (model.contextWindow || 0) >= 100000
-                          ? `${Math.round((model.contextWindow || 0) / 1000)}K`
-                          : undefined;
-
-                    const hasReasoning =
-                      Boolean(model.reasoningParams?.trim()) &&
-                      model.reasoningParams?.trim() !== "{}";
-
-                    return (
-                      <div
-                        key={model.id}
-                        onClick={() => handleSelectActiveModel(model.id)}
-                        style={{
-                          padding: "8px 12px",
-                          borderRadius: 8,
-                          border: `1px solid ${isActive ? "var(--primary)" : "var(--border)"}`,
-                          background: isActive
-                            ? "var(--primary-light)"
-                            : "var(--bg)",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          cursor: "pointer",
-                          transition: "all 0.15s ease",
-                        }}
-                      >
-                        {/* Left: Model Name & Badges */}
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 8,
-                            flex: 1,
-                            minWidth: 0,
-                          }}
-                        >
-                          <span
-                            style={{
-                              fontSize: 13,
-                              fontWeight: isActive ? 600 : 500,
-                              color: isActive
-                                ? "var(--primary-dark)"
-                                : "var(--text)",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {model.name || model.id}
-                          </span>
-
-                          {/* Badges */}
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 4,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {isActive && (
-                              <span
-                                style={{
-                                  fontSize: 10,
-                                  background: "var(--primary)",
-                                  color: "#fff",
-                                  padding: "1px 6px",
-                                  borderRadius: 4,
-                                  fontWeight: 600,
-                                }}
-                              >
-                                当前使用
-                              </span>
-                            )}
-                            {ctxTag && (
-                              <span
-                                style={{
-                                  fontSize: 10,
-                                  background: "var(--bg-secondary)",
-                                  border: "1px solid var(--border)",
-                                  padding: "1px 5px",
-                                  borderRadius: 4,
-                                  color: "var(--text-muted)",
-                                }}
-                              >
-                                {ctxTag}
-                              </span>
-                            )}
-                            {hasReasoning && (
-                              <span
-                                style={{
-                                  fontSize: 10,
-                                  background: "var(--tag-bg)",
-                                  color: "var(--tag-text)",
-                                  padding: "1px 5px",
-                                  borderRadius: 4,
-                                }}
-                                title="配置了自定义推理参数"
-                              >
-                                推理
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Right: Actions */}
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 6,
-                            flexShrink: 0,
-                          }}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {test?.status === "testing" ? (
-                            <span
-                              style={{
-                                fontSize: 11,
-                                color: "var(--warning)",
-                              }}
-                            >
-                              测速中...
-                            </span>
-                          ) : test?.status === "success" ? (
-                            <span
-                              style={{
-                                fontSize: 11,
-                                color: "var(--success)",
-                                fontWeight: 500,
-                              }}
-                            >
-                              ✓ {test.message}
-                            </span>
-                          ) : test?.status === "error" ? (
-                            <span
-                              style={{
-                                fontSize: 11,
-                                color: "var(--error)",
-                              }}
-                              title={test.message}
-                            >
-                              ✕ 失败
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleTestModel(model)}
-                              title="测试该模型连通性与延迟"
-                              style={{
-                                background: "none",
-                                border: "none",
-                                color: "var(--text-muted)",
-                                fontSize: 13,
-                                cursor: "pointer",
-                                padding: "2px 4px",
-                              }}
-                            >
-                              ⚡
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingModel(model);
-                              setIsModelModalOpen(true);
-                            }}
-                            title="编辑模型配置"
-                            style={{
-                              background: "none",
-                              border: "none",
-                              color: "var(--text-muted)",
-                              fontSize: 13,
-                              cursor: "pointer",
-                              padding: "2px 4px",
-                            }}
-                          >
-                            ✏️
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteModel(model.id)}
-                            title="删除模型"
-                            style={{
-                              background: "none",
-                              border: "none",
-                              color: "var(--text-muted)",
-                              fontSize: 13,
-                              cursor: "pointer",
-                              padding: "2px 4px",
-                            }}
-                          >
-                            🗑
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  {(!currentConfig.modelsConfig ||
-                    currentConfig.modelsConfig.length === 0) && (
-                    <div
-                      style={{
-                        padding: "16px",
-                        textAlign: "center",
-                        color: "var(--text-muted)",
-                        fontSize: 12,
-                      }}
-                    >
-                      暂无模型，点击右上角 “+ 添加模型”
-                    </div>
-                  )}
                 </div>
               </div>
             )}
+
+            {/* Model List Header */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginTop: 6,
+                borderTop: "1px solid var(--border)",
+                paddingTop: 12,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 600 }}>模型列表</div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingModel(null);
+                  setIsModelModalOpen(true);
+                }}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: 6,
+                  background: "var(--bg-secondary)",
+                  border: "1px solid var(--border)",
+                  fontSize: 12,
+                  fontWeight: 500,
+                  color: "var(--text)",
+                  cursor: "pointer",
+                }}
+              >
+                + 添加模型
+              </button>
+            </div>
+
+            {/* Models Cards List */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {(currentConfig.modelsConfig || []).map((model) => {
+                const isActive =
+                  local.activeProvider === currentProvider.name &&
+                  local.activeModel === model.id;
+                const test = testStatus[model.id];
+
+                // Determine tags
+                const ctxTag =
+                  (model.contextWindow || 0) >= 1000000
+                    ? "1M"
+                    : (model.contextWindow || 0) >= 100000
+                      ? `${Math.round((model.contextWindow || 0) / 1000)}K`
+                      : undefined;
+
+                const hasReasoning =
+                  Boolean(model.reasoningParams?.trim()) &&
+                  model.reasoningParams?.trim() !== "{}";
+
+                return (
+                  <div
+                    key={model.id}
+                    onClick={() => {
+                      setLocal((prev) => ({
+                        ...prev,
+                        activeProvider: currentProvider.name,
+                        activeModel: model.id,
+                      }));
+                      updateProviderConfig(currentProvider.name, {
+                        defaultModel: model.id,
+                      });
+                      showToast?.(`已设为当前总结模型: ${model.id}`);
+                    }}
+                    style={{
+                      padding: "8px 12px",
+                      borderRadius: 8,
+                      border: `1px solid ${isActive ? "var(--primary)" : "var(--border)"}`,
+                      background: isActive
+                        ? "var(--primary-light)"
+                        : "var(--bg)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      cursor: "pointer",
+                      transition: "all 0.15s ease",
+                    }}
+                  >
+                    {/* Left: Model Name & Badges */}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        flex: 1,
+                        minWidth: 0,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 13,
+                          fontWeight: isActive ? 600 : 500,
+                          color: isActive
+                            ? "var(--primary-dark)"
+                            : "var(--text)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {model.name || model.id}
+                      </span>
+
+                      {/* Badges */}
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 4,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {isActive && (
+                          <span
+                            style={{
+                              fontSize: 10,
+                              background: "var(--primary)",
+                              color: "#fff",
+                              padding: "1px 6px",
+                              borderRadius: 4,
+                              fontWeight: 600,
+                            }}
+                          >
+                            当前使用
+                          </span>
+                        )}
+                        {ctxTag && (
+                          <span
+                            style={{
+                              fontSize: 10,
+                              background: "var(--bg-secondary)",
+                              border: "1px solid var(--border)",
+                              padding: "1px 5px",
+                              borderRadius: 4,
+                              color: "var(--text-muted)",
+                            }}
+                          >
+                            {ctxTag}
+                          </span>
+                        )}
+                        {hasReasoning && (
+                          <span
+                            style={{
+                              fontSize: 10,
+                              background: "var(--tag-bg)",
+                              color: "var(--tag-text)",
+                              padding: "1px 5px",
+                              borderRadius: 4,
+                            }}
+                            title="配置了自定义推理参数"
+                          >
+                            推理
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Right: Actions */}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        flexShrink: 0,
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {test?.status === "testing" ? (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            color: "var(--warning)",
+                          }}
+                        >
+                          测速中...
+                        </span>
+                      ) : test?.status === "success" ? (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            color: "var(--success)",
+                            fontWeight: 500,
+                          }}
+                        >
+                          ✓ {test.message}
+                        </span>
+                      ) : test?.status === "error" ? (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            color: "var(--error)",
+                          }}
+                          title={test.message}
+                        >
+                          ✕ 失败
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleTestModel(model)}
+                          title="测试该模型连通性与延迟"
+                          style={{
+                            background: "none",
+                            border: "none",
+                            color: "var(--text-muted)",
+                            fontSize: 13,
+                            cursor: "pointer",
+                            padding: "2px 4px",
+                          }}
+                        >
+                          ⚡
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingModel(model);
+                          setIsModelModalOpen(true);
+                        }}
+                        title="编辑模型配置"
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "var(--text-muted)",
+                          fontSize: 13,
+                          cursor: "pointer",
+                          padding: "2px 4px",
+                        }}
+                      >
+                        ✏️
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteModel(model.id)}
+                        title="删除模型"
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "var(--text-muted)",
+                          fontSize: 13,
+                          cursor: "pointer",
+                          padding: "2px 4px",
+                        }}
+                      >
+                        🗑
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {(!currentConfig.modelsConfig ||
+                currentConfig.modelsConfig.length === 0) && (
+                <div
+                  style={{
+                    padding: "16px",
+                    textAlign: "center",
+                    color: "var(--text-muted)",
+                    fontSize: 12,
+                  }}
+                >
+                  暂无模型，点击右上角 “+ 添加模型”
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
 
-      {/* Bottom Save All Settings Button */}
+      {/* Save Settings */}
       <div style={{ marginTop: 6 }}>
         <button
           type="button"
           onClick={() => {
             onSave(local);
-            showToast?.("设置已成功保存！");
+            showToast?.("模型配置已成功保存！");
           }}
           style={{
             width: "100%",
@@ -1574,10 +1763,9 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
             fontWeight: 600,
             cursor: "pointer",
             boxShadow: "0 4px 12px rgba(251, 114, 153, 0.25)",
-            transition: "all 0.2s ease",
           }}
         >
-          &#128190; 保存全部设置
+          &#128190; 保存大模型配置
         </button>
       </div>
 
@@ -1630,7 +1818,6 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               boxShadow: "0 16px 36px rgba(0,0,0,0.35)",
             }}
           >
-            {/* Modal Header */}
             <div
               style={{
                 display: "flex",
