@@ -114,13 +114,17 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     );
   });
 
-  // Mobile navigation state for Level 2
-  const [modelMobileView, setModelMobileView] = useState<"list" | "detail">("detail");
+  // Model ID currently being configured inline on the provider page
+  const [configuringModelId, setConfiguringModelId] = useState<string>("");
+  const [inlineJsonError, setInlineJsonError] = useState<string | null>(null);
+
+  // Mobile navigation state for Level 2 ("list" or "detail")
+  const [modelMobileView, setModelMobileView] = useState<"list" | "detail">("list");
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== "undefined" ? window.innerWidth : 600,
   );
 
-  // Model modal state
+  // Model modal state for adding new model
   const [editingModel, setEditingModel] = useState<ModelItemConfig | null>(null);
   const [isModelModalOpen, setIsModelModalOpen] = useState(false);
 
@@ -199,34 +203,16 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     );
   }, [local.providers, currentProvider]);
 
-  // All available models across enabled providers for Level 1 dropdown
-  const allAvailableModels = useMemo(() => {
-    const list: {
-      providerId: string;
-      providerName: string;
-      modelId: string;
-      modelName: string;
-    }[] = [];
-
-    for (const p of unifiedProviders) {
-      const cfg = local.providers[p.name];
-      if (!cfg || !cfg.enabled) continue;
-      const models =
-        cfg.modelsConfig && cfg.modelsConfig.length > 0
-          ? cfg.modelsConfig
-          : p.modelsConfig || [];
-
-      for (const m of models) {
-        list.push({
-          providerId: p.name,
-          providerName: p.displayName,
-          modelId: m.id,
-          modelName: m.name || m.id,
-        });
-      }
+  // Active model config being edited inline on this provider's page
+  const activeConfiguredModel = useMemo(() => {
+    const list = currentConfig.modelsConfig || [];
+    if (configuringModelId) {
+      const found = list.find((m) => m.id === configuringModelId);
+      if (found) return found;
     }
-    return list;
-  }, [unifiedProviders, local.providers]);
+    const def = list.find((m) => m.id === currentConfig.defaultModel);
+    return def || list[0] || null;
+  }, [currentConfig.modelsConfig, currentConfig.defaultModel, configuringModelId]);
 
   const updateProviderConfig = (
     providerName: string,
@@ -250,6 +236,47 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     if (cfg.apiFormat !== "ollama" && !cfg.apiKey.trim()) return "orange";
     if (!cfg.baseUrl?.trim()) return "orange";
     return "green";
+  };
+
+  // Update a field on the actively configured model
+  const handleUpdateModelField = <K extends keyof ModelItemConfig>(
+    key: K,
+    val: ModelItemConfig[K],
+  ) => {
+    if (!activeConfiguredModel) return;
+    const pName = currentProvider.name;
+    const existingList = currentConfig.modelsConfig || [];
+    const updatedList = existingList.map((m) =>
+      m.id === activeConfiguredModel.id ? { ...m, [key]: val } : m,
+    );
+    updateProviderConfig(pName, {
+      modelsConfig: updatedList,
+    });
+  };
+
+  const handleUpdateModelReasoningParams = (val: string) => {
+    handleUpdateModelField("reasoningParams", val);
+    const trimmed = val.trim();
+    if (!trimmed || trimmed === "{}") {
+      setInlineJsonError(null);
+      return;
+    }
+    try {
+      JSON.parse(val);
+      setInlineJsonError(null);
+    } catch (e) {
+      setInlineJsonError(e instanceof Error ? e.message : "JSON 格式无效");
+    }
+  };
+
+  const handleFormatActiveModelJson = () => {
+    if (!activeConfiguredModel?.reasoningParams) return;
+    try {
+      const parsed = JSON.parse(activeConfiguredModel.reasoningParams);
+      handleUpdateModelReasoningParams(JSON.stringify(parsed, null, 2));
+    } catch {
+      // ignore
+    }
   };
 
   // Switch template in Add Modal
@@ -309,6 +336,8 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     }));
 
     setSelectedProviderId(id);
+    setConfiguringModelId(defaultModel);
+    setModelMobileView("detail");
     setShowAddModal(false);
     showToast?.(`已添加供应商 ${newProviderForm.name}`);
   };
@@ -339,6 +368,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     if (selectedProviderId === providerId) {
       setSelectedProviderId(fallbackActive);
     }
+    setModelMobileView("list");
     showToast?.("已删除供应商");
   };
 
@@ -443,7 +473,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     );
   };
 
-  // Model Config Save
+  // Model Config Save from Modal
   const handleSaveModelConfig = (saved: ModelItemConfig) => {
     const pName = currentProvider.name;
     const existingList = currentConfig.modelsConfig || [];
@@ -476,6 +506,8 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
           : cp,
       ),
     }));
+
+    setConfiguringModelId(saved.id);
 
     if (local.activeProvider === pName && local.activeModel === saved.id) {
       setLocal((prev) => ({
@@ -515,6 +547,10 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
           : cp,
       ),
     }));
+
+    if (configuringModelId === modelId) {
+      setConfiguringModelId(newDefault);
+    }
 
     if (local.activeProvider === pName && local.activeModel === modelId) {
       setLocal((prev) => ({
@@ -582,7 +618,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               margin: "3px 0 0 0",
             }}
           >
-            设置日常视频总结行为，大模型接口配置请点击下方卡片进入
+            日常视频总结参数配置，大模型底座与接口参数请点击下方卡片进入
           </p>
         </div>
 
@@ -614,7 +650,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               margin: "0 0 8px 0",
             }}
           >
-            执行总结任务时默认调用的供应商与模型
+            日常执行视频总结时直接调用的模型
           </p>
 
           <select
@@ -829,8 +865,14 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
         {/* 5. 跨入 Level 2 的入口卡片 */}
         <div
           onClick={() => {
+            // Sync to currently selected provider from Level 1
+            if (local.activeProvider) {
+              setSelectedProviderId(local.activeProvider);
+              setConfiguringModelId(local.activeModel);
+            }
             setPageMode("model_settings");
-            setModelMobileView("detail");
+            // Show list first on narrow screens so user sees all suppliers
+            setModelMobileView("list");
           }}
           style={{
             display: "flex",
@@ -860,7 +902,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               <span>⚙️</span> 大模型服务与接口设置
             </div>
             <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-              已配置 {unifiedProviders.length} 个供应商 · 支持自定义 Base URL、Key、测速与推理参数映射
+              已配置 {unifiedProviders.length} 个供应商 · 支持自定义 Base URL、Key 与推理参数映射
             </div>
           </div>
           <div
@@ -1025,7 +1067,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                 textTransform: "uppercase",
               }}
             >
-              供应商列表 ({unifiedProviders.length})
+              选择供应商 ({unifiedProviders.length})
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
@@ -1039,13 +1081,18 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                     key={p.name}
                     onClick={() => {
                       setSelectedProviderId(p.name);
+                      setConfiguringModelId(
+                        local.providers[p.name]?.defaultModel ||
+                          local.providers[p.name]?.modelsConfig?.[0]?.id ||
+                          "",
+                      );
                       setModelMobileView("detail");
                     }}
                     style={{
                       display: "flex",
                       alignItems: "center",
                       gap: 8,
-                      padding: "7px 10px",
+                      padding: "8px 10px",
                       borderRadius: 6,
                       cursor: "pointer",
                       background: isSelected
@@ -1470,43 +1517,274 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               </div>
             )}
 
-            {/* Model List Header */}
+            {/* ======================================================== */}
+            {/* 核心亮点：模型参数与推理参数映射 (直接内嵌于页面，所见即所得) */}
+            {/* ======================================================== */}
+            <div
+              style={{
+                marginTop: 4,
+                padding: "12px 14px",
+                background: "var(--bg-secondary)",
+                borderRadius: 8,
+                border: "1px solid var(--border)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 12,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 600,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <span>🧠</span> 模型参数与推理参数映射
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingModel(null);
+                    setIsModelModalOpen(true);
+                  }}
+                  style={{
+                    padding: "3px 8px",
+                    borderRadius: 4,
+                    background: "var(--bg)",
+                    border: "1px solid var(--border)",
+                    fontSize: 11,
+                    color: "var(--text)",
+                    cursor: "pointer",
+                  }}
+                >
+                  + 添加新模型
+                </button>
+              </div>
+
+              {/* 模型选择 */}
+              <div>
+                <label
+                  style={{
+                    display: "block",
+                    fontSize: 12,
+                    color: "var(--text-secondary)",
+                    marginBottom: 4,
+                    fontWeight: 500,
+                  }}
+                >
+                  配置模型
+                </label>
+                <select
+                  value={activeConfiguredModel?.id || ""}
+                  onChange={(e) => setConfiguringModelId(e.target.value)}
+                  style={{
+                    width: "100%",
+                    padding: "7px 10px",
+                    border: "1px solid var(--border)",
+                    borderRadius: 6,
+                    background: "var(--bg)",
+                    color: "var(--text)",
+                    fontSize: 13,
+                  }}
+                >
+                  {(currentConfig.modelsConfig || []).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name ? `${m.name} (${m.id})` : m.id}
+                      {m.id === currentConfig.defaultModel ? " [默认使用]" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* 上下文窗口 & 最大输出 Token */}
+              <div style={{ display: "flex", gap: 10 }}>
+                <div style={{ flex: 1 }}>
+                  <label
+                    style={{
+                      display: "block",
+                      fontSize: 11,
+                      color: "var(--text-secondary)",
+                      marginBottom: 3,
+                    }}
+                  >
+                    上下文窗口
+                  </label>
+                  <input
+                    type="number"
+                    min={1000}
+                    value={activeConfiguredModel?.contextWindow ?? 64000}
+                    onChange={(e) =>
+                      handleUpdateModelField("contextWindow", Number(e.target.value))
+                    }
+                    placeholder="如 64000"
+                    style={{
+                      width: "100%",
+                      padding: "6px 8px",
+                      border: "1px solid var(--border)",
+                      borderRadius: 6,
+                      background: "var(--bg)",
+                      color: "var(--text)",
+                      fontSize: 12,
+                    }}
+                  />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <label
+                    style={{
+                      display: "block",
+                      fontSize: 11,
+                      color: "var(--text-secondary)",
+                      marginBottom: 3,
+                    }}
+                  >
+                    最大输出 Token
+                  </label>
+                  <input
+                    type="number"
+                    min={256}
+                    max={16000}
+                    value={activeConfiguredModel?.maxTokens ?? 4096}
+                    onChange={(e) =>
+                      handleUpdateModelField("maxTokens", Number(e.target.value))
+                    }
+                    placeholder="如 4096"
+                    style={{
+                      width: "100%",
+                      padding: "6px 8px",
+                      border: "1px solid var(--border)",
+                      borderRadius: 6,
+                      background: "var(--bg)",
+                      color: "var(--text)",
+                      fontSize: 12,
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* 【核心】推理参数映射 (JSON 编辑文本域) */}
+              <div>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    marginBottom: 4,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span
+                      style={{
+                        fontSize: 12,
+                        color: "var(--text-secondary)",
+                        fontWeight: 500,
+                      }}
+                    >
+                      推理参数映射 (JSON 编辑文本域)
+                    </span>
+                    <span
+                      title="自定义发送给模型 API 的 JSON 请求参数，如 reasoning_effort、thinking 等，请求时直接合并入 Request Body"
+                      style={{
+                        color: "var(--text-muted)",
+                        fontSize: 12,
+                        cursor: "help",
+                      }}
+                    >
+                      &#9432;
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleFormatActiveModelJson}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "var(--primary)",
+                      fontSize: 11,
+                      cursor: "pointer",
+                      textDecoration: "underline",
+                      padding: 0,
+                    }}
+                  >
+                    格式化 JSON
+                  </button>
+                </div>
+
+                <textarea
+                  rows={6}
+                  value={activeConfiguredModel?.reasoningParams || "{\n\n}"}
+                  onChange={(e) => handleUpdateModelReasoningParams(e.target.value)}
+                  placeholder={'{\n  "reasoning_effort": "medium"\n}'}
+                  style={{
+                    width: "100%",
+                    padding: "8px 10px",
+                    borderRadius: 6,
+                    border: `1px solid ${inlineJsonError ? "var(--error)" : "var(--border)"}`,
+                    background: "var(--bg)",
+                    color: "var(--text)",
+                    fontFamily: 'Consolas, Monaco, "Courier New", monospace',
+                    fontSize: 12,
+                    lineHeight: 1.5,
+                    resize: "vertical",
+                  }}
+                />
+
+                {inlineJsonError ? (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: "var(--error)",
+                      marginTop: 4,
+                      wordBreak: "break-all",
+                    }}
+                  >
+                    &#9888; {inlineJsonError}
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: "var(--success)",
+                      marginTop: 3,
+                    }}
+                  >
+                    ✓ JSON 格式有效，请求时自动合并入 Request Body
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Model List Cards Overview */}
             <div
               style={{
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                marginTop: 6,
+                marginTop: 4,
                 borderTop: "1px solid var(--border)",
-                paddingTop: 12,
+                paddingTop: 10,
               }}
             >
-              <div style={{ fontSize: 13, fontWeight: 600 }}>模型列表</div>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingModel(null);
-                  setIsModelModalOpen(true);
-                }}
-                style={{
-                  padding: "4px 10px",
-                  borderRadius: 6,
-                  background: "var(--bg-secondary)",
-                  border: "1px solid var(--border)",
-                  fontSize: 12,
-                  fontWeight: 500,
-                  color: "var(--text)",
-                  cursor: "pointer",
-                }}
-              >
-                + 添加模型
-              </button>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>
+                全部模型 ({currentConfig.modelsConfig?.length || 0})
+              </div>
+              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                点击卡片设为当前默认
+              </span>
             </div>
 
-            {/* Models Cards List */}
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {(currentConfig.modelsConfig || []).map((model) => {
-                const isActive =
+                const isSelected = activeConfiguredModel?.id === model.id;
+                const isCurrentActive =
                   local.activeProvider === currentProvider.name &&
                   local.activeModel === model.id;
                 const test = testStatus[model.id];
@@ -1527,6 +1805,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                   <div
                     key={model.id}
                     onClick={() => {
+                      setConfiguringModelId(model.id);
                       setLocal((prev) => ({
                         ...prev,
                         activeProvider: currentProvider.name,
@@ -1540,8 +1819,8 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                     style={{
                       padding: "8px 12px",
                       borderRadius: 8,
-                      border: `1px solid ${isActive ? "var(--primary)" : "var(--border)"}`,
-                      background: isActive
+                      border: `1px solid ${isSelected ? "var(--primary)" : "var(--border)"}`,
+                      background: isSelected
                         ? "var(--primary-light)"
                         : "var(--bg)",
                       display: "flex",
@@ -1564,8 +1843,8 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                       <span
                         style={{
                           fontSize: 13,
-                          fontWeight: isActive ? 600 : 500,
-                          color: isActive
+                          fontWeight: isSelected ? 600 : 500,
+                          color: isSelected
                             ? "var(--primary-dark)"
                             : "var(--text)",
                           overflow: "hidden",
@@ -1585,7 +1864,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                           flexShrink: 0,
                         }}
                       >
-                        {isActive && (
+                        {isCurrentActive && (
                           <span
                             style={{
                               fontSize: 10,
@@ -1693,7 +1972,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                           setEditingModel(model);
                           setIsModelModalOpen(true);
                         }}
-                        title="编辑模型配置"
+                        title="高级配置"
                         style={{
                           background: "none",
                           border: "none",
@@ -1736,7 +2015,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                     fontSize: 12,
                   }}
                 >
-                  暂无模型，点击右上角 “+ 添加模型”
+                  暂无模型，点击上方 “+ 添加新模型”
                 </div>
               )}
             </div>
