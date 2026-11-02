@@ -11,6 +11,7 @@ export interface LLMConfig {
   signal?: AbortSignal;
   onAttempt?: () => Promise<void>;
   maxRetries?: number;
+  extraParams?: Record<string, any>;
 }
 export interface LLMResponse {
   content: string;
@@ -106,6 +107,7 @@ async function request(
         .map((m) => m.content)
         .join("\n"),
       messages: messages.filter((m) => m.role !== "system"),
+      ...(c.extraParams || {}),
     };
   } else if (kind === "ollama") {
     path = "/api/chat";
@@ -114,6 +116,7 @@ async function request(
       messages,
       stream: true,
       options: { num_predict: c.maxTokens, temperature: c.temperature },
+      ...(c.extraParams || {}),
     };
   } else {
     if (c.apiKey) headers.Authorization = `Bearer ${c.apiKey}`;
@@ -127,6 +130,7 @@ async function request(
       ...(provider === "openai"
         ? { stream_options: { include_usage: true } }
         : {}),
+      ...(c.extraParams || {}),
     };
   }
   const headerController = new AbortController();

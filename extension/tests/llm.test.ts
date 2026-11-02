@@ -148,4 +148,29 @@ describe("streaming API handling", () => {
     await result;
     expect(observed?.aborted).toBe(true);
   });
+  it("merges custom extraParams into request payload", async () => {
+    let capturedBody: any;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url, opts) => {
+        capturedBody = JSON.parse(opts.body);
+        return new Response(
+          JSON.stringify({
+            choices: [
+              { message: { content: "ok" }, finish_reason: "stop" },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1 },
+          }),
+          { headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    await callLLM("openai", [{ role: "user", content: "Hi" }], {
+      ...config,
+      extraParams: { reasoning_effort: "high", custom_flag: true },
+    });
+    expect(capturedBody.reasoning_effort).toBe("high");
+    expect(capturedBody.custom_flag).toBe(true);
+    expect(capturedBody.model).toBe("test");
+  });
 });

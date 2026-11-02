@@ -1,5 +1,6 @@
 import type { SourceSegment } from "./video";
 import type { ReviewReport } from "./review";
+import type { ModelItemConfig } from "./settings";
 
 export interface KeyPoint {
   text: string;
@@ -82,6 +83,7 @@ export interface ProviderInfo {
   needsApiKey: boolean;
   apiFormat?: "openai" | "anthropic";
   isCustom?: boolean;
+  modelsConfig?: ModelItemConfig[];
 }
 
 export interface HistoryEntry {

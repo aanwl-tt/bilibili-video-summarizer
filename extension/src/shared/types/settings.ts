@@ -1,5 +1,21 @@
 import type { ProviderInfo } from "./api";
 
+export interface ModelItemConfig {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  smartConfig?: boolean;
+  capabilities?: {
+    structuredOutput?: boolean;
+    webSearch?: boolean;
+    systemMessage?: boolean;
+  };
+  reasoningLevels?: string[];
+  reasoningParams?: string; // JSON 编辑文本域内容，透传至请求 payload
+  enabled?: boolean;
+}
+
 export interface ProviderConfig {
   chunkChars?: number;
   maxTokens?: number;
@@ -7,6 +23,7 @@ export interface ProviderConfig {
   baseUrl?: string;
   defaultModel: string;
   enabled: boolean;
+  modelsConfig?: ModelItemConfig[];
 }
 
 export interface ExtensionSettings {

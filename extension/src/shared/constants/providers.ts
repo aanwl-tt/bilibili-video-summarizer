@@ -1,4 +1,31 @@
 import type { ProviderInfo } from "../types/api";
+import type { ModelItemConfig } from "../types/settings";
+
+export function createDefaultModelConfig(id: string): ModelItemConfig {
+  const isReasoning = /reasoner|r1|o1|o3/i.test(id);
+  const isSonnet = /sonnet/i.test(id);
+  return {
+    id,
+    name: id,
+    contextWindow: 128000,
+    maxTokens: isReasoning ? 8192 : 4096,
+    smartConfig: true,
+    capabilities: {
+      structuredOutput: true,
+      webSearch: false,
+      systemMessage: true,
+    },
+    reasoningLevels: isReasoning
+      ? ["low", "medium", "high"]
+      : ["disabled", "enabled"],
+    reasoningParams: isReasoning
+      ? '{\n  "reasoning_effort": "medium"\n}'
+      : isSonnet
+        ? '{\n  "thinking": {\n    "type": "enabled",\n    "budget_tokens": 2048\n  }\n}'
+        : "{}",
+    enabled: true,
+  };
+}
 
 export const BUILTIN_PROVIDERS: ProviderInfo[] = [
   {
@@ -7,6 +34,42 @@ export const BUILTIN_PROVIDERS: ProviderInfo[] = [
     models: ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-opus-4-7"],
     needsBaseUrl: false,
     needsApiKey: true,
+    apiFormat: "anthropic",
+    modelsConfig: [
+      {
+        id: "claude-sonnet-4-6",
+        name: "Claude Sonnet 4.6",
+        contextWindow: 200000,
+        maxTokens: 8192,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["disabled", "enabled"],
+        reasoningParams: '{\n  "thinking": {\n    "type": "enabled",\n    "budget_tokens": 2048\n  }\n}',
+        enabled: true,
+      },
+      {
+        id: "claude-haiku-4-5",
+        name: "Claude Haiku 4.5",
+        contextWindow: 200000,
+        maxTokens: 4096,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["disabled", "enabled"],
+        reasoningParams: "{}",
+        enabled: true,
+      },
+      {
+        id: "claude-opus-4-7",
+        name: "Claude Opus 4.7",
+        contextWindow: 200000,
+        maxTokens: 8192,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["disabled", "enabled"],
+        reasoningParams: '{\n  "thinking": {\n    "type": "enabled",\n    "budget_tokens": 4096\n  }\n}',
+        enabled: true,
+      },
+    ],
   },
   {
     name: "openai",
@@ -14,6 +77,42 @@ export const BUILTIN_PROVIDERS: ProviderInfo[] = [
     models: ["gpt-4o", "gpt-4o-mini", "gpt-4.1"],
     needsBaseUrl: false,
     needsApiKey: true,
+    apiFormat: "openai",
+    modelsConfig: [
+      {
+        id: "gpt-4o",
+        name: "GPT-4o",
+        contextWindow: 128000,
+        maxTokens: 4096,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["disabled", "enabled"],
+        reasoningParams: "{}",
+        enabled: true,
+      },
+      {
+        id: "gpt-4o-mini",
+        name: "GPT-4o mini",
+        contextWindow: 128000,
+        maxTokens: 4096,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["disabled", "enabled"],
+        reasoningParams: "{}",
+        enabled: true,
+      },
+      {
+        id: "gpt-4.1",
+        name: "GPT-4.1",
+        contextWindow: 1000000,
+        maxTokens: 8192,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["disabled", "enabled"],
+        reasoningParams: "{}",
+        enabled: true,
+      },
+    ],
   },
   {
     name: "deepseek",
@@ -21,13 +120,84 @@ export const BUILTIN_PROVIDERS: ProviderInfo[] = [
     models: ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro"],
     needsBaseUrl: false,
     needsApiKey: true,
+    apiFormat: "openai",
+    modelsConfig: [
+      {
+        id: "deepseek-chat",
+        name: "DeepSeek Chat (V3)",
+        contextWindow: 64000,
+        maxTokens: 4096,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["disabled", "enabled"],
+        reasoningParams: "{}",
+        enabled: true,
+      },
+      {
+        id: "deepseek-reasoner",
+        name: "DeepSeek Reasoner (R1)",
+        contextWindow: 64000,
+        maxTokens: 8192,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["low", "medium", "high"],
+        reasoningParams: '{\n  "reasoning_effort": "medium"\n}',
+        enabled: true,
+      },
+      {
+        id: "deepseek-v4-pro",
+        name: "DeepSeek V4 Pro",
+        contextWindow: 128000,
+        maxTokens: 8192,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["disabled", "enabled"],
+        reasoningParams: "{}",
+        enabled: true,
+      },
+    ],
   },
   {
     name: "ollama",
     displayName: "Ollama (本地)",
-    models: [],
+    models: ["llama3.3", "qwen2.5", "deepseek-r1"],
     needsBaseUrl: true,
     needsApiKey: false,
+    modelsConfig: [
+      {
+        id: "llama3.3",
+        name: "Llama 3.3",
+        contextWindow: 128000,
+        maxTokens: 4096,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["disabled", "enabled"],
+        reasoningParams: "{}",
+        enabled: true,
+      },
+      {
+        id: "qwen2.5",
+        name: "Qwen 2.5",
+        contextWindow: 128000,
+        maxTokens: 4096,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["disabled", "enabled"],
+        reasoningParams: "{}",
+        enabled: true,
+      },
+      {
+        id: "deepseek-r1",
+        name: "DeepSeek R1",
+        contextWindow: 64000,
+        maxTokens: 8192,
+        smartConfig: true,
+        capabilities: { structuredOutput: true, webSearch: false, systemMessage: true },
+        reasoningLevels: ["low", "medium", "high"],
+        reasoningParams: "{}",
+        enabled: true,
+      },
+    ],
   },
   {
     name: "openai_compat",
@@ -35,5 +205,7 @@ export const BUILTIN_PROVIDERS: ProviderInfo[] = [
     models: [],
     needsBaseUrl: true,
     needsApiKey: true,
+    apiFormat: "openai",
+    modelsConfig: [],
   },
 ];

@@ -40,6 +40,7 @@ export async function runSummary(
         temperature: 0.3,
         signal,
         maxRetries: options.extra ? 0 : 2,
+        extraParams: task.config.extraParams,
         onAttempt: async () => {
           const undo = options.beforeAttempt?.();
           task.calls++;

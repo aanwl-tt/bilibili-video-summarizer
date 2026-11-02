@@ -19,6 +19,7 @@ export const defaults: ExtensionSettings = {
         enabled: p.name === "claude",
         chunkChars: 12000,
         maxTokens: 4096,
+        modelsConfig: p.modelsConfig ? [...p.modelsConfig] : [],
       },
     ]),
   ),
@@ -53,8 +54,9 @@ export function snapshot(s: ExtensionSettings): TaskConfig {
     url.hash
   )
     throw new Error("接口地址必须是无凭据、无查询参数的 HTTP(S) URL");
+  const modelConfig = p.modelsConfig?.find((m) => m.id === s.activeModel);
   const chunkChars = p.chunkChars ?? 12000,
-    maxTokens = p.maxTokens ?? 4096;
+    maxTokens = modelConfig?.maxTokens ?? p.maxTokens ?? 4096;
   if (!Number.isInteger(chunkChars) || chunkChars < 1000 || chunkChars > 12000)
     throw new Error("分块字符上限必须为 1000–12000");
   if (!Number.isInteger(maxTokens) || maxTokens < 256 || maxTokens > 16000)
@@ -64,6 +66,14 @@ export function snapshot(s: ExtensionSettings): TaskConfig {
     throw new Error("复核开关格式无效");
   if (!Number.isInteger(reviewBudget) || reviewBudget < 1 || reviewBudget > 20)
     throw new Error("额外调用预算必须为 1–20 次");
+  let extraParams: Record<string, any> | undefined;
+  if (modelConfig?.reasoningParams?.trim()) {
+    try {
+      extraParams = JSON.parse(modelConfig.reasoningParams);
+    } catch {
+      // ignore JSON parse error in snapshot
+    }
+  }
   return {
     provider: s.activeProvider,
     displayName: custom?.displayName || s.activeProvider,
@@ -73,6 +83,7 @@ export function snapshot(s: ExtensionSettings): TaskConfig {
     depth: s.defaultDepth,
     chunkChars,
     maxTokens,
+    extraParams,
     promptVersion: 4,
     strategyVersion: 3,
     reviewEnabled: s.reviewEnabled ?? false,

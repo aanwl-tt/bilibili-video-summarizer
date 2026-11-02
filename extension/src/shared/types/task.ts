@@ -23,6 +23,7 @@ export interface TaskConfig {
   depth: ExtensionSettings["defaultDepth"];
   chunkChars: number;
   maxTokens: number;
+  extraParams?: Record<string, any>;
   promptVersion: number;
   strategyVersion: number;
   reviewEnabled?: boolean;
