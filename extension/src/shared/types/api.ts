@@ -81,7 +81,7 @@ export interface ProviderInfo {
   models: string[];
   needsBaseUrl: boolean;
   needsApiKey: boolean;
-  apiFormat?: "openai" | "anthropic";
+  apiFormat?: "openai" | "anthropic" | "ollama";
   isCustom?: boolean;
   modelsConfig?: ModelItemConfig[];
 }

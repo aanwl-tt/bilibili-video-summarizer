@@ -17,10 +17,13 @@ export interface ModelItemConfig {
 }
 
 export interface ProviderConfig {
+  id?: string;
+  displayName?: string;
   chunkChars?: number;
   maxTokens?: number;
   apiKey: string;
   baseUrl?: string;
+  apiFormat?: "openai" | "anthropic" | "ollama";
   defaultModel: string;
   enabled: boolean;
   modelsConfig?: ModelItemConfig[];

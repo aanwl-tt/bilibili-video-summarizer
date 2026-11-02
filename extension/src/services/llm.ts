@@ -70,7 +70,7 @@ async function request(
   provider: string,
   messages: LLMMessage[],
   c: LLMConfig,
-  format?: "openai" | "anthropic",
+  format?: "openai" | "anthropic" | "ollama",
 ): Promise<LLMResponse> {
   const kind =
     format ||
@@ -271,7 +271,7 @@ export async function callLLM(
   provider: string,
   messages: LLMMessage[],
   config: LLMConfig,
-  format?: "openai" | "anthropic",
+  format?: "openai" | "anthropic" | "ollama",
 ): Promise<LLMResponse> {
   const previous = modelQueue;
   let release!: () => void;
@@ -289,7 +289,7 @@ async function callWithRetry(
   provider: string,
   messages: LLMMessage[],
   config: LLMConfig,
-  format?: "openai" | "anthropic",
+  format?: "openai" | "anthropic" | "ollama",
 ): Promise<LLMResponse> {
   for (let attempt = 0; ; attempt++) {
     config.signal?.throwIfAborted();
@@ -315,7 +315,7 @@ async function callWithRetry(
   }
 }
 export async function validateProvider(
-  apiFormat: "openai" | "anthropic",
+  apiFormat: "openai" | "anthropic" | "ollama",
   config: LLMConfig,
 ) {
   try {

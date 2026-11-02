@@ -76,9 +76,16 @@ export function snapshot(s: ExtensionSettings): TaskConfig {
   }
   return {
     provider: s.activeProvider,
-    displayName: custom?.displayName || s.activeProvider,
+    displayName: p.displayName || custom?.displayName || s.activeProvider,
     baseUrl,
-    apiFormat: custom?.apiFormat,
+    apiFormat:
+      p.apiFormat ||
+      custom?.apiFormat ||
+      (s.activeProvider === "claude"
+        ? "anthropic"
+        : s.activeProvider === "ollama"
+          ? "ollama"
+          : "openai"),
     model: s.activeModel,
     depth: s.defaultDepth,
     chunkChars,

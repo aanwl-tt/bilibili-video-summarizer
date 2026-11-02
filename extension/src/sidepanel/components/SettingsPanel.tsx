@@ -7,7 +7,9 @@ import type {
 import type { ProviderInfo } from "../../shared/types/api";
 import {
   BUILTIN_PROVIDERS,
+  PROVIDER_TEMPLATES,
   createDefaultModelConfig,
+  type ProviderTemplate,
 } from "../../shared/constants/providers";
 import ModelConfigModal from "./ModelConfigModal";
 
@@ -23,50 +25,91 @@ const DEPTH_OPTIONS = [
   { value: "key_points" as const, label: "关键点" },
 ];
 
-function ensureProviderModels(
-  provider: ProviderInfo,
-  config?: ProviderConfig,
-): ModelItemConfig[] {
-  if (config?.modelsConfig && config.modelsConfig.length > 0) {
-    return config.modelsConfig;
-  }
-  if (provider.modelsConfig && provider.modelsConfig.length > 0) {
-    return provider.modelsConfig.map((m) => ({ ...m }));
-  }
-  if (provider.models && provider.models.length > 0) {
-    return provider.models.map((m) => createDefaultModelConfig(m));
-  }
-  return [];
-}
-
 export default function SettingsPanel({ settings, onSave, showToast }: Props) {
+  // Normalize settings so all providers are treated uniformly as custom providers
   const [local, setLocal] = useState<ExtensionSettings>(() => {
-    const s = { ...settings, customProviders: settings.customProviders || [] };
-    // Ensure all providers have modelsConfig hydrated
-    const all = [...BUILTIN_PROVIDERS, ...(s.customProviders || [])];
+    const s = { ...settings };
+    const initialCustom: ProviderInfo[] = [...(s.customProviders || [])];
     const updatedProviders = { ...s.providers };
-    for (const p of all) {
-      const cfg = updatedProviders[p.name];
-      const modelsConfig = ensureProviderModels(p, cfg);
-      updatedProviders[p.name] = {
-        apiKey: cfg?.apiKey || "",
-        baseUrl: cfg?.baseUrl,
-        defaultModel: cfg?.defaultModel || modelsConfig[0]?.id || "",
-        enabled: cfg?.enabled ?? true,
-        chunkChars: cfg?.chunkChars ?? 12000,
-        maxTokens: cfg?.maxTokens ?? 4096,
-        modelsConfig,
-      };
+
+    // If customProviders is empty but s.providers has built-in ones, migrate them into the unified custom pool
+    if (initialCustom.length === 0) {
+      for (const bp of BUILTIN_PROVIDERS) {
+        const cfg = updatedProviders[bp.name];
+        const modelsConfig =
+          cfg?.modelsConfig && cfg.modelsConfig.length > 0
+            ? cfg.modelsConfig
+            : bp.modelsConfig && bp.modelsConfig.length > 0
+              ? bp.modelsConfig
+              : bp.models.map((m) => createDefaultModelConfig(m));
+
+        initialCustom.push({
+          name: bp.name,
+          displayName: bp.displayName,
+          models: bp.models,
+          needsBaseUrl: bp.needsBaseUrl,
+          needsApiKey: bp.needsApiKey,
+          apiFormat: bp.apiFormat || (bp.name === "claude" ? "anthropic" : "openai"),
+          isCustom: true,
+          modelsConfig,
+        });
+
+        updatedProviders[bp.name] = {
+          id: bp.name,
+          displayName: bp.displayName,
+          apiKey: cfg?.apiKey || "",
+          baseUrl: cfg?.baseUrl,
+          apiFormat: bp.apiFormat || (bp.name === "claude" ? "anthropic" : "openai"),
+          defaultModel: cfg?.defaultModel || modelsConfig[0]?.id || "",
+          enabled: cfg?.enabled ?? true,
+          chunkChars: cfg?.chunkChars ?? 12000,
+          maxTokens: cfg?.maxTokens ?? 4096,
+          modelsConfig,
+        };
+      }
+    } else {
+      // Ensure all custom providers have their configs ready in updatedProviders
+      for (const cp of initialCustom) {
+        const cfg = updatedProviders[cp.name];
+        const modelsConfig =
+          cfg?.modelsConfig && cfg.modelsConfig.length > 0
+            ? cfg.modelsConfig
+            : cp.modelsConfig && cp.modelsConfig.length > 0
+              ? cp.modelsConfig
+              : (cp.models || []).map((m) => createDefaultModelConfig(m));
+
+        updatedProviders[cp.name] = {
+          id: cp.name,
+          displayName: cp.displayName,
+          apiKey: cfg?.apiKey || "",
+          baseUrl: cfg?.baseUrl,
+          apiFormat: cp.apiFormat || cfg?.apiFormat || "openai",
+          defaultModel: cfg?.defaultModel || modelsConfig[0]?.id || "",
+          enabled: cfg?.enabled ?? true,
+          chunkChars: cfg?.chunkChars ?? 12000,
+          maxTokens: cfg?.maxTokens ?? 4096,
+          modelsConfig,
+        };
+      }
     }
-    return { ...s, providers: updatedProviders };
+
+    return {
+      ...s,
+      customProviders: initialCustom,
+      providers: updatedProviders,
+    };
   });
 
-  // Selected tab: provider name or "global_preferences"
-  const [selectedTab, setSelectedTab] = useState<string>(
-    settings.activeProvider || "claude",
-  );
+  // Selected provider ID or "global_preferences"
+  const [selectedTab, setSelectedTab] = useState<string>(() => {
+    return (
+      settings.activeProvider ||
+      (local.customProviders && local.customProviders[0]?.name) ||
+      "deepseek"
+    );
+  });
 
-  // Mobile navigation state: "list" or "detail"
+  // Mobile navigation state
   const [mobileView, setMobileView] = useState<"list" | "detail">("detail");
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== "undefined" ? window.innerWidth : 600,
@@ -76,20 +119,31 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
   const [editingModel, setEditingModel] = useState<ModelItemConfig | null>(null);
   const [isModelModalOpen, setIsModelModalOpen] = useState(false);
 
-  // Add custom provider modal state
-  const [showAddProviderModal, setShowAddProviderModal] = useState(false);
-  const [newCustomProvider, setNewCustomProvider] = useState({
-    name: "",
-    apiFormat: "openai" as "openai" | "anthropic",
-    baseUrl: "",
+  // Add Provider Modal State
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [selectedTemplate, setSelectedTemplate] = useState<string>("deepseek");
+  const [newProviderForm, setNewProviderForm] = useState<{
+    name: string;
+    apiFormat: "openai" | "anthropic" | "ollama";
+    baseUrl: string;
+    apiKey: string;
+    modelsConfig: ModelItemConfig[];
+  }>({
+    name: "DeepSeek",
+    apiFormat: "openai",
+    baseUrl: "https://api.deepseek.com/v1",
     apiKey: "",
-    modelId: "",
+    modelsConfig: PROVIDER_TEMPLATES[0].modelsConfig,
   });
 
-  // Password visibility
+  // Rename provider inline state
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+
+  // API Key show/hide toggle
   const [showApiKey, setShowApiKey] = useState(false);
 
-  // Latency test state: modelId -> { status: "testing" | "success" | "error", message: string }
+  // Latency test state
   const [testStatus, setTestStatus] = useState<
     Record<string, { status: "testing" | "success" | "error"; message: string }>
   >({});
@@ -103,31 +157,41 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
 
   const isWide = windowWidth >= 520;
 
-  const allProviders = useMemo(() => {
-    return [...BUILTIN_PROVIDERS, ...(local.customProviders || [])];
+  // Unified provider list (all are customizable)
+  const unifiedProviders = useMemo(() => {
+    return local.customProviders || [];
   }, [local.customProviders]);
 
-  const currentProviderInfo = useMemo(() => {
+  const currentProvider = useMemo(() => {
     return (
-      allProviders.find((p) => p.name === selectedTab) ||
-      allProviders[0] ||
-      BUILTIN_PROVIDERS[0]
+      unifiedProviders.find((p) => p.name === selectedTab) ||
+      unifiedProviders[0] || {
+        name: "unknown",
+        displayName: "未命名",
+        models: [],
+        needsBaseUrl: true,
+        needsApiKey: true,
+        apiFormat: "openai",
+      }
     );
-  }, [allProviders, selectedTab]);
+  }, [unifiedProviders, selectedTab]);
 
-  const currentProviderConfig = useMemo(() => {
+  const currentConfig = useMemo(() => {
     return (
-      local.providers[currentProviderInfo.name] || {
+      local.providers[currentProvider.name] || {
+        id: currentProvider.name,
+        displayName: currentProvider.displayName,
         apiKey: "",
-        baseUrl: undefined,
-        defaultModel: currentProviderInfo.models[0] || "",
+        baseUrl: "",
+        apiFormat: currentProvider.apiFormat || "openai",
+        defaultModel: "",
         enabled: true,
         chunkChars: 12000,
         maxTokens: 4096,
-        modelsConfig: ensureProviderModels(currentProviderInfo),
+        modelsConfig: currentProvider.modelsConfig || [],
       }
     );
-  }, [local.providers, currentProviderInfo]);
+  }, [local.providers, currentProvider]);
 
   const updateProviderConfig = (
     providerName: string,
@@ -145,33 +209,142 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     }));
   };
 
-  // Provider status determination for dots
-  const getProviderStatus = (
-    info: ProviderInfo,
-  ): "green" | "orange" | "gray" => {
-    const cfg = local.providers[info.name];
+  // Status dot helper
+  const getStatus = (p: ProviderInfo) => {
+    const cfg = local.providers[p.name];
     if (!cfg || !cfg.enabled) return "gray";
-    if (info.needsApiKey && !cfg.apiKey.trim()) return "orange";
-    if (info.needsBaseUrl && !cfg.baseUrl?.trim()) return "orange";
+    if (cfg.apiFormat !== "ollama" && !cfg.apiKey.trim()) return "orange";
+    if (!cfg.baseUrl?.trim()) return "orange";
     return "green";
+  };
+
+  // Switch template in Add Modal
+  const handleSelectTemplate = (tpl: ProviderTemplate) => {
+    setSelectedTemplate(tpl.id);
+    setNewProviderForm({
+      name: tpl.displayName,
+      apiFormat: tpl.apiFormat,
+      baseUrl: tpl.baseUrl,
+      apiKey: "",
+      modelsConfig: tpl.modelsConfig.map((m) => ({ ...m })),
+    });
+  };
+
+  // Add new provider from modal
+  const handleConfirmAddProvider = () => {
+    if (!newProviderForm.name.trim()) {
+      alert("请填写供应商名称");
+      return;
+    }
+
+    const id = `provider_${Date.now()}`;
+    const models = newProviderForm.modelsConfig;
+    const defaultModel = models[0]?.id || "default-model";
+
+    const newInfo: ProviderInfo = {
+      name: id,
+      displayName: newProviderForm.name.trim(),
+      models: models.map((m) => m.id),
+      needsBaseUrl: true,
+      needsApiKey: newProviderForm.apiFormat !== "ollama",
+      apiFormat: newProviderForm.apiFormat,
+      isCustom: true,
+      modelsConfig: models,
+    };
+
+    setLocal((prev) => ({
+      ...prev,
+      customProviders: [...(prev.customProviders || []), newInfo],
+      providers: {
+        ...prev.providers,
+        [id]: {
+          id,
+          displayName: newProviderForm.name.trim(),
+          apiKey: newProviderForm.apiKey.trim(),
+          baseUrl: newProviderForm.baseUrl.trim(),
+          apiFormat: newProviderForm.apiFormat,
+          defaultModel,
+          enabled: true,
+          chunkChars: 12000,
+          maxTokens: 4096,
+          modelsConfig: models,
+        },
+      },
+      activeProvider: id,
+      activeModel: defaultModel,
+    }));
+
+    setSelectedTab(id);
+    setShowAddModal(false);
+    showToast?.(`已添加供应商 ${newProviderForm.name}`);
+  };
+
+  // Delete provider
+  const handleDeleteProvider = (providerId: string) => {
+    if (!confirm("确定要删除此供应商吗？该操作不可撤销。")) return;
+
+    const remaining = (local.customProviders || []).filter(
+      (p) => p.name !== providerId,
+    );
+    const { [providerId]: _, ...restProviders } = local.providers;
+
+    const fallbackActive = remaining[0]?.name || "";
+    const fallbackModel =
+      remaining[0]?.modelsConfig?.[0]?.id || remaining[0]?.models?.[0] || "";
+
+    setLocal((prev) => ({
+      ...prev,
+      customProviders: remaining,
+      providers: restProviders,
+      activeProvider:
+        prev.activeProvider === providerId ? fallbackActive : prev.activeProvider,
+      activeModel:
+        prev.activeProvider === providerId ? fallbackModel : prev.activeModel,
+    }));
+
+    if (selectedTab === providerId) {
+      setSelectedTab(fallbackActive || "global_preferences");
+    }
+    showToast?.("已删除供应商");
+  };
+
+  // Rename provider
+  const handleSaveRename = () => {
+    if (!renameValue.trim()) {
+      setIsRenaming(false);
+      return;
+    }
+    const pName = currentProvider.name;
+    const newName = renameValue.trim();
+
+    setLocal((prev) => ({
+      ...prev,
+      customProviders: (prev.customProviders || []).map((p) =>
+        p.name === pName ? { ...p, displayName: newName } : p,
+      ),
+      providers: {
+        ...prev.providers,
+        [pName]: {
+          ...prev.providers[pName],
+          displayName: newName,
+        },
+      },
+    }));
+
+    setIsRenaming(false);
+    showToast?.("供应商名称已修改");
   };
 
   // Test individual model connectivity
   const handleTestModel = (model: ModelItemConfig) => {
-    const pInfo = currentProviderInfo;
-    const pCfg = currentProviderConfig;
-    const defaultUrls: Record<string, string> = {
-      claude: "https://api.anthropic.com",
-      openai: "https://api.openai.com/v1",
-      deepseek: "https://api.deepseek.com/v1",
-      ollama: "http://localhost:11434",
-    };
-    const baseUrl = pCfg.baseUrl || defaultUrls[pInfo.name] || "";
+    const pInfo = currentProvider;
+    const pCfg = currentConfig;
+    const baseUrl = (pCfg.baseUrl || "").trim();
 
-    if (pInfo.needsApiKey && !pCfg.apiKey) {
+    if (pCfg.apiFormat !== "ollama" && !pCfg.apiKey.trim()) {
       setTestStatus((prev) => ({
         ...prev,
-        [model.id]: { status: "error", message: "请先填写 API Key" },
+        [model.id]: { status: "error", message: "缺少 API Key" },
       }));
       return;
     }
@@ -179,7 +352,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     if (!baseUrl) {
       setTestStatus((prev) => ({
         ...prev,
-        [model.id]: { status: "error", message: "请先填写 Base URL" },
+        [model.id]: { status: "error", message: "缺少 Base URL" },
       }));
       return;
     }
@@ -203,7 +376,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
       {
         type: "VALIDATE_PROVIDER",
         payload: {
-          apiFormat: pInfo.apiFormat || (pInfo.name === "claude" ? "anthropic" : "openai"),
+          apiFormat: pCfg.apiFormat || "openai",
           apiKey: pCfg.apiKey,
           baseUrl,
           model: model.id,
@@ -215,7 +388,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
         if (chrome.runtime.lastError) {
           setTestStatus((prev) => ({
             ...prev,
-            [model.id]: { status: "error", message: "请求发送失败" },
+            [model.id]: { status: "error", message: "网络或权限错误" },
           }));
           return;
         }
@@ -229,7 +402,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
             ...prev,
             [model.id]: {
               status: "error",
-              message: res?.error ? res.error.slice(0, 32) : "响应错误",
+              message: res?.error ? res.error.slice(0, 32) : "测试失败",
             },
           }));
         }
@@ -239,8 +412,8 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
 
   // Model Config Save
   const handleSaveModelConfig = (saved: ModelItemConfig) => {
-    const pName = currentProviderInfo.name;
-    const existingList = currentProviderConfig.modelsConfig || [];
+    const pName = currentProvider.name;
+    const existingList = currentConfig.modelsConfig || [];
     const index = existingList.findIndex((m) => m.id === saved.id);
 
     let updatedList: ModelItemConfig[];
@@ -255,10 +428,22 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
       defaultModel:
         local.activeProvider === pName && local.activeModel === saved.id
           ? saved.id
-          : currentProviderConfig.defaultModel,
+          : currentConfig.defaultModel,
     });
 
-    // If currently active model was edited, update activeModel too
+    setLocal((prev) => ({
+      ...prev,
+      customProviders: (prev.customProviders || []).map((cp) =>
+        cp.name === pName
+          ? {
+              ...cp,
+              models: updatedList.map((m) => m.id),
+              modelsConfig: updatedList,
+            }
+          : cp,
+      ),
+    }));
+
     if (local.activeProvider === pName && local.activeModel === saved.id) {
       setLocal((prev) => ({
         ...prev,
@@ -269,21 +454,34 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     showToast?.(`模型 ${saved.id} 配置已更新`);
   };
 
-  // Delete model
+  // Delete Model
   const handleDeleteModel = (modelId: string) => {
-    const pName = currentProviderInfo.name;
-    const existingList = currentProviderConfig.modelsConfig || [];
+    const pName = currentProvider.name;
+    const existingList = currentConfig.modelsConfig || [];
     const updatedList = existingList.filter((m) => m.id !== modelId);
 
     const newDefault =
-      currentProviderConfig.defaultModel === modelId
+      currentConfig.defaultModel === modelId
         ? updatedList[0]?.id || ""
-        : currentProviderConfig.defaultModel;
+        : currentConfig.defaultModel;
 
     updateProviderConfig(pName, {
       modelsConfig: updatedList,
       defaultModel: newDefault,
     });
+
+    setLocal((prev) => ({
+      ...prev,
+      customProviders: (prev.customProviders || []).map((cp) =>
+        cp.name === pName
+          ? {
+              ...cp,
+              models: updatedList.map((m) => m.id),
+              modelsConfig: updatedList,
+            }
+          : cp,
+      ),
+    }));
 
     if (local.activeProvider === pName && local.activeModel === modelId) {
       setLocal((prev) => ({
@@ -294,90 +492,17 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     showToast?.("已删除模型");
   };
 
-  // Set active model for video summarizer
+  // Select active model
   const handleSelectActiveModel = (modelId: string) => {
     setLocal((prev) => ({
       ...prev,
-      activeProvider: currentProviderInfo.name,
+      activeProvider: currentProvider.name,
       activeModel: modelId,
     }));
-    updateProviderConfig(currentProviderInfo.name, {
+    updateProviderConfig(currentProvider.name, {
       defaultModel: modelId,
     });
     showToast?.(`已选择 ${modelId} 作为默认总结模型`);
-  };
-
-  // Add Custom Provider
-  const handleAddCustomProvider = () => {
-    if (!newCustomProvider.name.trim() || !newCustomProvider.baseUrl.trim()) {
-      alert("请填写供应商名称和 Base URL");
-      return;
-    }
-
-    const id = `custom_${Date.now()}`;
-    const initialModelId = newCustomProvider.modelId.trim() || "default-model";
-    const initialModelConfig = createDefaultModelConfig(initialModelId);
-
-    const providerInfo: ProviderInfo = {
-      name: id,
-      displayName: newCustomProvider.name.trim(),
-      models: [initialModelId],
-      needsBaseUrl: true,
-      needsApiKey: true,
-      apiFormat: newCustomProvider.apiFormat,
-      isCustom: true,
-      modelsConfig: [initialModelConfig],
-    };
-
-    setLocal((prev) => ({
-      ...prev,
-      customProviders: [...(prev.customProviders || []), providerInfo],
-      providers: {
-        ...prev.providers,
-        [id]: {
-          apiKey: newCustomProvider.apiKey.trim(),
-          baseUrl: newCustomProvider.baseUrl.trim(),
-          defaultModel: initialModelId,
-          enabled: true,
-          chunkChars: 12000,
-          maxTokens: 4096,
-          modelsConfig: [initialModelConfig],
-        },
-      },
-      activeProvider: id,
-      activeModel: initialModelId,
-    }));
-
-    setSelectedTab(id);
-    setShowAddProviderModal(false);
-    setNewCustomProvider({
-      name: "",
-      apiFormat: "openai",
-      baseUrl: "",
-      apiKey: "",
-      modelId: "",
-    });
-    showToast?.("自定义供应商已添加");
-  };
-
-  // Delete Custom Provider
-  const handleDeleteProvider = (name: string) => {
-    if (!confirm("确定要删除此自定义供应商吗？")) return;
-    const updatedCustom = (local.customProviders || []).filter(
-      (p) => p.name !== name,
-    );
-    const { [name]: _, ...restProviders } = local.providers;
-    setLocal((prev) => ({
-      ...prev,
-      customProviders: updatedCustom,
-      providers: restProviders,
-      activeProvider:
-        prev.activeProvider === name ? "claude" : prev.activeProvider,
-      activeModel:
-        prev.activeProvider === name ? "claude-sonnet-4-6" : prev.activeModel,
-    }));
-    setSelectedTab("claude");
-    showToast?.("已删除自定义供应商");
   };
 
   return (
@@ -391,7 +516,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
         marginBottom: 20,
       }}
     >
-      {/* Top Page Header */}
+      {/* Top Header */}
       <div
         style={{
           display: "flex",
@@ -421,13 +546,23 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               margin: "3px 0 0 0",
             }}
           >
-            管理模型供应商与模型参数，配置后可在总结视频时直接调用
+            所有供应商均可自由增删与定制，支持 OpenAI、Anthropic 与 Ollama 格式
           </p>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div>
           <button
             type="button"
-            onClick={() => setShowAddProviderModal(true)}
+            onClick={() => {
+              setSelectedTemplate("deepseek");
+              setNewProviderForm({
+                name: "DeepSeek",
+                apiFormat: "openai",
+                baseUrl: "https://api.deepseek.com/v1",
+                apiKey: "",
+                modelsConfig: PROVIDER_TEMPLATES[0].modelsConfig,
+              });
+              setShowAddModal(true);
+            }}
             style={{
               display: "flex",
               alignItems: "center",
@@ -447,7 +582,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
         </div>
       </div>
 
-      {/* Main Body: Two-Column layout on wide screens, drill-down on narrow */}
+      {/* Main Master-Detail Container */}
       <div
         style={{
           display: "flex",
@@ -456,7 +591,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
           minHeight: 460,
         }}
       >
-        {/* Left Column: Provider List (Hidden in narrow mobile detail mode) */}
+        {/* Left Column: Unified Provider List */}
         {(isWide || mobileView === "list") && (
           <div
             style={{
@@ -468,190 +603,109 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               padding: "8px 6px",
               display: "flex",
               flexDirection: "column",
-              gap: 10,
+              gap: 6,
             }}
           >
-            {/* Built-in Providers */}
-            <div>
-              <div
-                style={{
-                  fontSize: 10,
-                  fontWeight: 600,
-                  color: "var(--text-muted)",
-                  padding: "4px 8px",
-                  textTransform: "uppercase",
-                  letterSpacing: 0.5,
-                }}
-              >
-                预设供应商
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                {BUILTIN_PROVIDERS.map((p) => {
-                  const status = getProviderStatus(p);
-                  const isSelected = selectedTab === p.name;
-                  const isCurrentActive = local.activeProvider === p.name;
-
-                  return (
-                    <div
-                      key={p.name}
-                      onClick={() => {
-                        setSelectedTab(p.name);
-                        setMobileView("detail");
-                      }}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 8,
-                        padding: "7px 10px",
-                        borderRadius: 6,
-                        cursor: "pointer",
-                        background: isSelected
-                          ? "var(--bg-card)"
-                          : "transparent",
-                        border: isSelected
-                          ? "1px solid var(--primary)"
-                          : "1px solid transparent",
-                        boxShadow: isSelected
-                          ? "0 2px 6px rgba(0,0,0,0.06)"
-                          : "none",
-                        transition: "all 0.15s ease",
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: 7,
-                          height: 7,
-                          borderRadius: "50%",
-                          flexShrink: 0,
-                          background:
-                            status === "green"
-                              ? "var(--success)"
-                              : status === "orange"
-                                ? "var(--warning)"
-                                : "var(--text-muted)",
-                        }}
-                      />
-                      <span
-                        style={{
-                          fontSize: 12,
-                          fontWeight: isSelected ? 600 : 400,
-                          flex: 1,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {p.displayName}
-                      </span>
-                      {isCurrentActive && (
-                        <span
-                          title="当前用于总结"
-                          style={{
-                            fontSize: 10,
-                            color: "var(--primary)",
-                            fontWeight: 600,
-                          }}
-                        >
-                          ★
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+            <div
+              style={{
+                fontSize: 10,
+                fontWeight: 600,
+                color: "var(--text-muted)",
+                padding: "4px 8px",
+                textTransform: "uppercase",
+                letterSpacing: 0.5,
+              }}
+            >
+              模型供应商 ({unifiedProviders.length})
             </div>
 
-            {/* Custom Providers */}
-            {local.customProviders && local.customProviders.length > 0 && (
-              <div>
-                <div
-                  style={{
-                    fontSize: 10,
-                    fontWeight: 600,
-                    color: "var(--text-muted)",
-                    padding: "4px 8px",
-                    textTransform: "uppercase",
-                    letterSpacing: 0.5,
-                  }}
-                >
-                  自定义供应商
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  {local.customProviders.map((p) => {
-                    const status = getProviderStatus(p);
-                    const isSelected = selectedTab === p.name;
-                    const isCurrentActive = local.activeProvider === p.name;
+            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              {unifiedProviders.map((p) => {
+                const status = getStatus(p);
+                const isSelected = selectedTab === p.name;
+                const isCurrentActive = local.activeProvider === p.name;
 
-                    return (
-                      <div
-                        key={p.name}
-                        onClick={() => {
-                          setSelectedTab(p.name);
-                          setMobileView("detail");
-                        }}
+                return (
+                  <div
+                    key={p.name}
+                    onClick={() => {
+                      setSelectedTab(p.name);
+                      setMobileView("detail");
+                    }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "7px 10px",
+                      borderRadius: 6,
+                      cursor: "pointer",
+                      background: isSelected
+                        ? "var(--bg-card)"
+                        : "transparent",
+                      border: isSelected
+                        ? "1px solid var(--primary)"
+                        : "1px solid transparent",
+                      boxShadow: isSelected
+                        ? "0 2px 6px rgba(0,0,0,0.06)"
+                        : "none",
+                      transition: "all 0.15s ease",
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: "50%",
+                        flexShrink: 0,
+                        background:
+                          status === "green"
+                            ? "var(--success)"
+                            : status === "orange"
+                              ? "var(--warning)"
+                              : "var(--text-muted)",
+                      }}
+                    />
+                    <span
+                      style={{
+                        fontSize: 12,
+                        fontWeight: isSelected ? 600 : 400,
+                        flex: 1,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {p.displayName}
+                    </span>
+                    {isCurrentActive && (
+                      <span
+                        title="当前用于总结"
                         style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                          padding: "7px 10px",
-                          borderRadius: 6,
-                          cursor: "pointer",
-                          background: isSelected
-                            ? "var(--bg-card)"
-                            : "transparent",
-                          border: isSelected
-                            ? "1px solid var(--primary)"
-                            : "1px solid transparent",
-                          boxShadow: isSelected
-                            ? "0 2px 6px rgba(0,0,0,0.06)"
-                            : "none",
-                          transition: "all 0.15s ease",
+                          fontSize: 10,
+                          color: "var(--primary)",
+                          fontWeight: 600,
                         }}
                       >
-                        <span
-                          style={{
-                            width: 7,
-                            height: 7,
-                            borderRadius: "50%",
-                            flexShrink: 0,
-                            background:
-                              status === "green"
-                                ? "var(--success)"
-                                : status === "orange"
-                                  ? "var(--warning)"
-                                  : "var(--text-muted)",
-                          }}
-                        />
-                        <span
-                          style={{
-                            fontSize: 12,
-                            fontWeight: isSelected ? 600 : 400,
-                            flex: 1,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {p.displayName}
-                        </span>
-                        {isCurrentActive && (
-                          <span
-                            title="当前用于总结"
-                            style={{
-                              fontSize: 10,
-                              color: "var(--primary)",
-                              fontWeight: 600,
-                            }}
-                          >
-                            ★
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
+                        ★
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+
+              {unifiedProviders.length === 0 && (
+                <div
+                  style={{
+                    padding: "16px 8px",
+                    textAlign: "center",
+                    color: "var(--text-muted)",
+                    fontSize: 11,
+                  }}
+                >
+                  暂无供应商，请点击上方添加
                 </div>
-              </div>
-            )}
+              )}
+            </div>
 
             {/* Global Preferences Entry */}
             <div
@@ -691,14 +745,14 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                       selectedTab === "global_preferences" ? 600 : 400,
                   }}
                 >
-                  全局总结偏好
+                  全局偏好与复核
                 </span>
               </div>
             </div>
           </div>
         )}
 
-        {/* Right Column: Selected Tab Detail (Hidden in mobile list mode) */}
+        {/* Right Column: Selected Tab Detail */}
         {(isWide || mobileView === "detail") && (
           <div
             style={{
@@ -738,7 +792,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               /* Global Preferences Panel */
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                 <div style={{ fontWeight: 600, fontSize: 14 }}>
-                  ⚙️ 全局总结与复核设置
+                  ⚙️ 全局总结偏好与复核设置
                 </div>
 
                 {/* 自动总结 */}
@@ -917,9 +971,9 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                 </fieldset>
               </div>
             ) : (
-              /* Provider Config Panel */
+              /* Unified Provider Settings */
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                {/* Header: Name, Switch, More */}
+                {/* Provider Header: Title, Rename, Enable Switch, Delete */}
                 <div
                   style={{
                     display: "flex",
@@ -929,40 +983,129 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                     paddingBottom: 10,
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      flex: 1,
+                      minWidth: 0,
+                    }}
+                  >
                     <span style={{ fontSize: 16 }}>⬡</span>
-                    <span style={{ fontSize: 15, fontWeight: 600 }}>
-                      {currentProviderInfo.displayName}
-                    </span>
-                    {currentProviderInfo.isCustom && (
-                      <span
+                    {!isRenaming ? (
+                      <div
                         style={{
-                          fontSize: 10,
-                          padding: "1px 6px",
-                          borderRadius: 4,
-                          background: "var(--bg-secondary)",
-                          color: "var(--text-muted)",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          overflow: "hidden",
                         }}
                       >
-                        自定义
-                      </span>
+                        <span
+                          style={{
+                            fontSize: 15,
+                            fontWeight: 600,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {currentProvider.displayName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenameValue(currentProvider.displayName);
+                            setIsRenaming(true);
+                          }}
+                          title="修改名称"
+                          style={{
+                            background: "none",
+                            border: "none",
+                            color: "var(--text-muted)",
+                            fontSize: 12,
+                            cursor: "pointer",
+                            padding: 2,
+                          }}
+                        >
+                          ✏️
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <input
+                          type="text"
+                          value={renameValue}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") handleSaveRename();
+                          }}
+                          style={{
+                            padding: "3px 8px",
+                            fontSize: 13,
+                            borderRadius: 4,
+                            border: "1px solid var(--primary)",
+                            background: "var(--bg)",
+                            color: "var(--text)",
+                          }}
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSaveRename}
+                          style={{
+                            padding: "3px 8px",
+                            fontSize: 11,
+                            background: "var(--primary)",
+                            color: "#fff",
+                            border: "none",
+                            borderRadius: 4,
+                            cursor: "pointer",
+                          }}
+                        >
+                          保存
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsRenaming(false)}
+                          style={{
+                            padding: "3px 8px",
+                            fontSize: 11,
+                            background: "none",
+                            border: "1px solid var(--border)",
+                            color: "var(--text)",
+                            borderRadius: 4,
+                            cursor: "pointer",
+                          }}
+                        >
+                          取消
+                        </button>
+                      </div>
                     )}
                   </div>
 
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    {/* Enable switch */}
+                  {/* Actions: Enable Toggle & Delete */}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 12,
+                      flexShrink: 0,
+                    }}
+                  >
                     <div
                       onClick={() =>
-                        updateProviderConfig(currentProviderInfo.name, {
-                          enabled: !currentProviderConfig.enabled,
+                        updateProviderConfig(currentProvider.name, {
+                          enabled: !currentConfig.enabled,
                         })
                       }
-                      title={currentProviderConfig.enabled ? "已启用" : "已停用"}
+                      title={currentConfig.enabled ? "已启用" : "已停用"}
                       style={{
                         width: 36,
                         height: 20,
                         borderRadius: 10,
-                        background: currentProviderConfig.enabled
+                        background: currentConfig.enabled
                           ? "var(--primary)"
                           : "var(--border)",
                         cursor: "pointer",
@@ -978,31 +1121,28 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                           background: "#fff",
                           position: "absolute",
                           top: 2,
-                          left: currentProviderConfig.enabled ? 18 : 2,
+                          left: currentConfig.enabled ? 18 : 2,
                           transition: "left 0.2s ease",
                           boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
                         }}
                       />
                     </div>
 
-                    {/* Delete button if custom */}
-                    {currentProviderInfo.isCustom && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteProvider(currentProviderInfo.name)}
-                        title="删除该供应商"
-                        style={{
-                          background: "none",
-                          border: "none",
-                          color: "var(--error)",
-                          fontSize: 14,
-                          cursor: "pointer",
-                          padding: "2px 4px",
-                        }}
-                      >
-                        &#128465;
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteProvider(currentProvider.name)}
+                      title="删除该供应商"
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "var(--error)",
+                        fontSize: 14,
+                        cursor: "pointer",
+                        padding: "2px 4px",
+                      }}
+                    >
+                      &#128465;
+                    </button>
                   </div>
                 </div>
 
@@ -1021,21 +1161,9 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                   </label>
                   <input
                     type="text"
-                    value={
-                      currentProviderConfig.baseUrl !== undefined
-                        ? currentProviderConfig.baseUrl
-                        : currentProviderInfo.name === "claude"
-                          ? "https://api.anthropic.com"
-                          : currentProviderInfo.name === "openai"
-                            ? "https://api.openai.com/v1"
-                            : currentProviderInfo.name === "deepseek"
-                              ? "https://api.deepseek.com/v1"
-                              : currentProviderInfo.name === "ollama"
-                                ? "http://localhost:11434"
-                                : ""
-                    }
+                    value={currentConfig.baseUrl || ""}
                     onChange={(e) =>
-                      updateProviderConfig(currentProviderInfo.name, {
+                      updateProviderConfig(currentProvider.name, {
                         baseUrl: e.target.value,
                       })
                     }
@@ -1066,25 +1194,23 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                     API 格式
                   </label>
                   <select
-                    value={
-                      currentProviderInfo.apiFormat ||
-                      (currentProviderInfo.name === "claude"
-                        ? "anthropic"
-                        : "openai")
-                    }
+                    value={currentConfig.apiFormat || "openai"}
                     onChange={(e) => {
-                      const fmt = e.target.value as "openai" | "anthropic";
-                      // update customProviders if custom
-                      if (currentProviderInfo.isCustom) {
-                        setLocal((prev) => ({
-                          ...prev,
-                          customProviders: (prev.customProviders || []).map((cp) =>
-                            cp.name === currentProviderInfo.name
-                              ? { ...cp, apiFormat: fmt }
-                              : cp,
-                          ),
-                        }));
-                      }
+                      const fmt = e.target.value as
+                        | "openai"
+                        | "anthropic"
+                        | "ollama";
+                      updateProviderConfig(currentProvider.name, {
+                        apiFormat: fmt,
+                      });
+                      setLocal((prev) => ({
+                        ...prev,
+                        customProviders: (prev.customProviders || []).map((cp) =>
+                          cp.name === currentProvider.name
+                            ? { ...cp, apiFormat: fmt }
+                            : cp,
+                        ),
+                      }));
                     }}
                     style={{
                       width: "100%",
@@ -1097,16 +1223,17 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                     }}
                   >
                     <option value="openai">
-                      Chat Completions (/chat/completions)
+                      OpenAI 兼容 (Chat Completions /chat/completions)
                     </option>
                     <option value="anthropic">
                       Anthropic Messages (/v1/messages)
                     </option>
+                    <option value="ollama">Ollama (/api/chat)</option>
                   </select>
                 </div>
 
                 {/* API Key */}
-                {currentProviderInfo.needsApiKey && (
+                {currentConfig.apiFormat !== "ollama" && (
                   <div>
                     <label
                       style={{
@@ -1122,9 +1249,9 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                     <div style={{ position: "relative" }}>
                       <input
                         type={showApiKey ? "text" : "password"}
-                        value={currentProviderConfig.apiKey}
+                        value={currentConfig.apiKey || ""}
                         onChange={(e) =>
-                          updateProviderConfig(currentProviderInfo.name, {
+                          updateProviderConfig(currentProvider.name, {
                             apiKey: e.target.value,
                           })
                         }
@@ -1197,9 +1324,9 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
 
                 {/* Models Cards List */}
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {(currentProviderConfig.modelsConfig || []).map((model) => {
+                  {(currentConfig.modelsConfig || []).map((model) => {
                     const isActive =
-                      local.activeProvider === currentProviderInfo.name &&
+                      local.activeProvider === currentProvider.name &&
                       local.activeModel === model.id;
                     const test = testStatus[model.id];
 
@@ -1233,7 +1360,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                           transition: "all 0.15s ease",
                         }}
                       >
-                        {/* Left: Model Name & Tags */}
+                        {/* Left: Model Name & Badges */}
                         <div
                           style={{
                             display: "flex",
@@ -1322,7 +1449,6 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                           }}
                           onClick={(e) => e.stopPropagation()}
                         >
-                          {/* Test Status or Button */}
                           {test?.status === "testing" ? (
                             <span
                               style={{
@@ -1370,7 +1496,6 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                             </button>
                           )}
 
-                          {/* Edit button */}
                           <button
                             type="button"
                             onClick={() => {
@@ -1390,7 +1515,6 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                             ✏️
                           </button>
 
-                          {/* Delete button */}
                           <button
                             type="button"
                             onClick={() => handleDeleteModel(model.id)}
@@ -1410,8 +1534,9 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                       </div>
                     );
                   })}
-                  {(!currentProviderConfig.modelsConfig ||
-                    currentProviderConfig.modelsConfig.length === 0) && (
+
+                  {(!currentConfig.modelsConfig ||
+                    currentConfig.modelsConfig.length === 0) && (
                     <div
                       style={{
                         padding: "16px",
@@ -1430,13 +1555,13 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
         )}
       </div>
 
-      {/* Save Settings Button */}
+      {/* Bottom Save All Settings Button */}
       <div style={{ marginTop: 6 }}>
         <button
           type="button"
           onClick={() => {
             onSave(local);
-            showToast?.("模型设置已成功保存！");
+            showToast?.("设置已成功保存！");
           }}
           style={{
             width: "100%",
@@ -1467,8 +1592,8 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
         }}
       />
 
-      {/* Add Custom Provider Modal */}
-      {showAddProviderModal && (
+      {/* Add Custom Provider Modal with Preset Templates */}
+      {showAddModal && (
         <div
           style={{
             position: "fixed",
@@ -1485,7 +1610,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
             padding: 12,
           }}
           onClick={(e) => {
-            if (e.target === e.currentTarget) setShowAddProviderModal(false);
+            if (e.target === e.currentTarget) setShowAddModal(false);
           }}
         >
           <div
@@ -1495,14 +1620,17 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               borderRadius: 12,
               border: "1px solid var(--border)",
               width: "100%",
-              maxWidth: 420,
+              maxWidth: 460,
+              maxHeight: "90vh",
+              overflowY: "auto",
               padding: 18,
               display: "flex",
               flexDirection: "column",
-              gap: 12,
+              gap: 14,
               boxShadow: "0 16px 36px rgba(0,0,0,0.35)",
             }}
           >
+            {/* Modal Header */}
             <div
               style={{
                 display: "flex",
@@ -1512,10 +1640,10 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                 fontSize: 15,
               }}
             >
-              <span>+ 添加自定义供应商</span>
+              <span>+ 添加模型供应商</span>
               <button
                 type="button"
-                onClick={() => setShowAddProviderModal(false)}
+                onClick={() => setShowAddModal(false)}
                 style={{
                   background: "none",
                   border: "none",
@@ -1528,6 +1656,58 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               </button>
             </div>
 
+            {/* Quick Preset Templates Selection */}
+            <div>
+              <div
+                style={{
+                  fontSize: 12,
+                  color: "var(--text-secondary)",
+                  marginBottom: 6,
+                  fontWeight: 500,
+                }}
+              >
+                快速预设模板 (点击一键预填配置)
+              </div>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))",
+                  gap: 6,
+                }}
+              >
+                {PROVIDER_TEMPLATES.map((tpl) => {
+                  const isChosen = selectedTemplate === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => handleSelectTemplate(tpl)}
+                      style={{
+                        padding: "6px 8px",
+                        borderRadius: 6,
+                        border: `1px solid ${isChosen ? "var(--primary)" : "var(--border)"}`,
+                        background: isChosen
+                          ? "var(--primary-light)"
+                          : "var(--bg-secondary)",
+                        color: isChosen ? "var(--primary-dark)" : "var(--text)",
+                        fontSize: 12,
+                        fontWeight: isChosen ? 600 : 400,
+                        cursor: "pointer",
+                        textAlign: "left",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        transition: "all 0.15s ease",
+                      }}
+                    >
+                      {tpl.displayName}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Form Fields */}
             <div>
               <label
                 style={{
@@ -1535,20 +1715,21 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                   fontSize: 12,
                   color: "var(--text-secondary)",
                   marginBottom: 4,
+                  fontWeight: 500,
                 }}
               >
                 供应商名称 *
               </label>
               <input
                 type="text"
-                value={newCustomProvider.name}
+                value={newProviderForm.name}
                 onChange={(e) =>
-                  setNewCustomProvider({
-                    ...newCustomProvider,
+                  setNewProviderForm({
+                    ...newProviderForm,
                     name: e.target.value,
                   })
                 }
-                placeholder="如 火山 Agent Plan, SiliconFlow"
+                placeholder="如 DeepSeek"
                 style={{
                   width: "100%",
                   padding: "7px 10px",
@@ -1568,16 +1749,17 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                   fontSize: 12,
                   color: "var(--text-secondary)",
                   marginBottom: 4,
+                  fontWeight: 500,
                 }}
               >
                 API 格式
               </label>
               <select
-                value={newCustomProvider.apiFormat}
+                value={newProviderForm.apiFormat}
                 onChange={(e) =>
-                  setNewCustomProvider({
-                    ...newCustomProvider,
-                    apiFormat: e.target.value as "openai" | "anthropic",
+                  setNewProviderForm({
+                    ...newProviderForm,
+                    apiFormat: e.target.value as any,
                   })
                 }
                 style={{
@@ -1591,11 +1773,12 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                 }}
               >
                 <option value="openai">
-                  Chat Completions (/chat/completions)
+                  OpenAI 兼容 (Chat Completions /chat/completions)
                 </option>
                 <option value="anthropic">
                   Anthropic Messages (/v1/messages)
                 </option>
+                <option value="ollama">Ollama (/api/chat)</option>
               </select>
             </div>
 
@@ -1606,20 +1789,21 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                   fontSize: 12,
                   color: "var(--text-secondary)",
                   marginBottom: 4,
+                  fontWeight: 500,
                 }}
               >
-                Base URL *
+                Base URL
               </label>
               <input
                 type="text"
-                value={newCustomProvider.baseUrl}
+                value={newProviderForm.baseUrl}
                 onChange={(e) =>
-                  setNewCustomProvider({
-                    ...newCustomProvider,
+                  setNewProviderForm({
+                    ...newProviderForm,
                     baseUrl: e.target.value,
                   })
                 }
-                placeholder="https://api.example.com/v1"
+                placeholder="https://api.openai.com/v1"
                 style={{
                   width: "100%",
                   padding: "7px 10px",
@@ -1632,72 +1816,52 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               />
             </div>
 
-            <div>
-              <label
-                style={{
-                  display: "block",
-                  fontSize: 12,
-                  color: "var(--text-secondary)",
-                  marginBottom: 4,
-                }}
-              >
-                API Key
-              </label>
-              <input
-                type="password"
-                value={newCustomProvider.apiKey}
-                onChange={(e) =>
-                  setNewCustomProvider({
-                    ...newCustomProvider,
-                    apiKey: e.target.value,
-                  })
-                }
-                placeholder="sk-..."
-                style={{
-                  width: "100%",
-                  padding: "7px 10px",
-                  border: "1px solid var(--border)",
-                  borderRadius: 6,
-                  background: "var(--bg-secondary)",
-                  color: "var(--text)",
-                  fontSize: 13,
-                }}
-              />
+            {newProviderForm.apiFormat !== "ollama" && (
+              <div>
+                <label
+                  style={{
+                    display: "block",
+                    fontSize: 12,
+                    color: "var(--text-secondary)",
+                    marginBottom: 4,
+                    fontWeight: 500,
+                  }}
+                >
+                  API Key
+                </label>
+                <input
+                  type="password"
+                  value={newProviderForm.apiKey}
+                  onChange={(e) =>
+                    setNewProviderForm({
+                      ...newProviderForm,
+                      apiKey: e.target.value,
+                    })
+                  }
+                  placeholder="sk-..."
+                  style={{
+                    width: "100%",
+                    padding: "7px 10px",
+                    border: "1px solid var(--border)",
+                    borderRadius: 6,
+                    background: "var(--bg-secondary)",
+                    color: "var(--text)",
+                    fontSize: 13,
+                  }}
+                />
+              </div>
+            )}
+
+            <div
+              style={{
+                fontSize: 11,
+                color: "var(--text-muted)",
+              }}
+            >
+              已为此模板预置 {newProviderForm.modelsConfig.length} 个常用模型，添加后可随时增删或配置推理参数。
             </div>
 
-            <div>
-              <label
-                style={{
-                  display: "block",
-                  fontSize: 12,
-                  color: "var(--text-secondary)",
-                  marginBottom: 4,
-                }}
-              >
-                默认模型 ID
-              </label>
-              <input
-                type="text"
-                value={newCustomProvider.modelId}
-                onChange={(e) =>
-                  setNewCustomProvider({
-                    ...newCustomProvider,
-                    modelId: e.target.value,
-                  })
-                }
-                placeholder="如 deepseek-ai/DeepSeek-V3"
-                style={{
-                  width: "100%",
-                  padding: "7px 10px",
-                  border: "1px solid var(--border)",
-                  borderRadius: 6,
-                  background: "var(--bg-secondary)",
-                  color: "var(--text)",
-                  fontSize: 13,
-                }}
-              />
-            </div>
-
+            {/* Modal Actions */}
             <div
               style={{
                 display: "flex",
@@ -1708,7 +1872,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
             >
               <button
                 type="button"
-                onClick={() => setShowAddProviderModal(false)}
+                onClick={() => setShowAddModal(false)}
                 style={{
                   padding: "6px 14px",
                   background: "none",
@@ -1723,7 +1887,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
               </button>
               <button
                 type="button"
-                onClick={handleAddCustomProvider}
+                onClick={handleConfirmAddProvider}
                 style={{
                   padding: "6px 16px",
                   background: "var(--primary)",
@@ -1735,7 +1899,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                   cursor: "pointer",
                 }}
               >
-                添加供应商
+                确认添加
               </button>
             </div>
           </div>

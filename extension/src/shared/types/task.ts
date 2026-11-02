@@ -18,7 +18,7 @@ export interface TaskConfig {
   provider: string;
   displayName: string;
   baseUrl: string;
-  apiFormat?: "openai" | "anthropic";
+  apiFormat?: "openai" | "anthropic" | "ollama";
   model: string;
   depth: ExtensionSettings["defaultDepth"];
   chunkChars: number;
