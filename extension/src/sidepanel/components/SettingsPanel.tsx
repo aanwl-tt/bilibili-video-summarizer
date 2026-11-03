@@ -12,10 +12,22 @@ import {
   type ProviderTemplate,
 } from "../../shared/constants/providers";
 import ModelConfigModal from "./ModelConfigModal";
+import { normalizeBaseUrl } from "../../services/settings";
+
+export function getBaseUrlPlaceholder(providerId: string, apiFormat?: string): string {
+  if (providerId === "claude" || apiFormat === "anthropic") return "https://api.anthropic.com";
+  if (providerId === "ollama" || apiFormat === "ollama") return "http://localhost:11434";
+  if (providerId === "deepseek") return "https://api.deepseek.com/v1";
+  if (providerId === "siliconflow") return "https://api.siliconflow.cn/v1";
+  if (providerId === "openrouter") return "https://openrouter.ai/api/v1";
+  if (providerId === "moonshot") return "https://api.moonshot.cn/v1";
+  if (providerId === "volcengine") return "https://ark.cn-beijing.volces.com/api/v3";
+  return "https://api.openai.com/v1";
+}
 
 interface Props {
   settings: ExtensionSettings;
-  onSave: (settings: ExtensionSettings) => void;
+  onSave: (settings: ExtensionSettings, closeView?: boolean) => void;
   showToast?: (msg: string) => void;
 }
 
@@ -157,6 +169,16 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     Record<string, { status: "testing" | "success" | "error"; message: string }>
   >({});
 
+  // Inline live test status for currently edited model & reasoning params
+  const [inlineTestStatus, setInlineTestStatus] = useState<{
+    status: "idle" | "testing" | "success" | "error";
+    message: string;
+  }>({ status: "idle", message: "" });
+
+  // Quick add model ID state
+  const [showQuickAdd, setShowQuickAdd] = useState(false);
+  const [quickModelId, setQuickModelId] = useState("");
+
   // Responsive resize
   useEffect(() => {
     const handleResize = () => setWindowWidth(window.innerWidth);
@@ -277,6 +299,98 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
     } catch {
       // ignore
     }
+  };
+
+  // Quick add a model by ID without opening full modal
+  const handleQuickAddModel = () => {
+    const trimmed = quickModelId.trim();
+    if (!trimmed) return;
+    const pName = currentProvider.name;
+    const existingList = currentConfig.modelsConfig || [];
+    if (existingList.some((m) => m.id === trimmed)) {
+      showToast?.(`模型 ${trimmed} 已存在`);
+      setConfiguringModelId(trimmed);
+      setQuickModelId("");
+      setShowQuickAdd(false);
+      return;
+    }
+    const newModel = createDefaultModelConfig(trimmed);
+    const updatedList = [...existingList, newModel];
+    updateProviderConfig(pName, {
+      modelsConfig: updatedList,
+      defaultModel: trimmed,
+    });
+    setLocal((prev) => ({
+      ...prev,
+      activeModel: prev.activeProvider === pName ? trimmed : prev.activeModel,
+      customProviders: (prev.customProviders || []).map((cp) =>
+        cp.name === pName
+          ? {
+              ...cp,
+              models: updatedList.map((m) => m.id),
+              modelsConfig: updatedList,
+            }
+          : cp,
+      ),
+    }));
+    setConfiguringModelId(trimmed);
+    setQuickModelId("");
+    setShowQuickAdd(false);
+    showToast?.(`已快速添加模型: ${trimmed}`);
+  };
+
+  // Test currently actively edited model & reasoning params inline
+  const handleTestActiveInlineConfig = () => {
+    if (!activeConfiguredModel) return;
+    const pCfg = currentConfig;
+    const placeholder = getBaseUrlPlaceholder(currentProvider.name, pCfg.apiFormat);
+    const rawBaseUrl = (pCfg.baseUrl || "").trim() || placeholder;
+    const baseUrl = normalizeBaseUrl(rawBaseUrl, placeholder);
+
+    if (pCfg.apiFormat !== "ollama" && !pCfg.apiKey.trim()) {
+      setInlineTestStatus({ status: "error", message: "缺少 API Key，请先填写" });
+      return;
+    }
+
+    let extraParams: Record<string, any> | undefined;
+    if (activeConfiguredModel.reasoningParams?.trim()) {
+      try {
+        extraParams = JSON.parse(activeConfiguredModel.reasoningParams);
+      } catch {
+        setInlineTestStatus({ status: "error", message: "推理参数 JSON 格式有误，请修正" });
+        return;
+      }
+    }
+
+    setInlineTestStatus({ status: "testing", message: "正在发起连通性与参数校验..." });
+    const startTime = Date.now();
+    chrome.runtime.sendMessage(
+      {
+        type: "VALIDATE_PROVIDER",
+        payload: {
+          apiFormat: pCfg.apiFormat || "openai",
+          apiKey: pCfg.apiKey,
+          baseUrl,
+          model: activeConfiguredModel.id,
+          extraParams,
+        },
+      },
+      (res: { ok: boolean; error?: string }) => {
+        const latency = Date.now() - startTime;
+        if (chrome.runtime.lastError) {
+          setInlineTestStatus({ status: "error", message: "网络或扩展通信异常" });
+          return;
+        }
+        if (res?.ok) {
+          setInlineTestStatus({ status: "success", message: `连通正常 (${latency}ms)` });
+        } else {
+          setInlineTestStatus({
+            status: "error",
+            message: res?.error ? res.error.slice(0, 48) : "测试未通过",
+          });
+        }
+      },
+    );
   };
 
   // Switch template in Add Modal
@@ -918,27 +1032,46 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
         </div>
 
         {/* Save Settings */}
-        <div style={{ marginTop: 4 }}>
+        <div style={{ marginTop: 4, display: "flex", gap: 8 }}>
           <button
             type="button"
             onClick={() => {
-              onSave(local);
+              onSave(local, false);
               showToast?.("设置已成功保存！");
             }}
             style={{
-              width: "100%",
+              flex: 1,
               padding: "10px 0",
               background: "var(--primary)",
               border: "none",
               borderRadius: 8,
               color: "#fff",
-              fontSize: 14,
+              fontSize: 13,
               fontWeight: 600,
               cursor: "pointer",
               boxShadow: "0 4px 12px rgba(251, 114, 153, 0.25)",
             }}
           >
             &#128190; 保存视频设置
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onSave(local, true);
+            }}
+            style={{
+              padding: "10px 14px",
+              background: "var(--bg-secondary)",
+              border: "1px solid var(--border)",
+              borderRadius: 8,
+              color: "var(--text)",
+              fontSize: 13,
+              fontWeight: 500,
+              cursor: "pointer",
+            }}
+            title="保存后直接返回视频摘要主视图"
+          >
+            保存并返回摘要
           </button>
         </div>
       </div>
@@ -1087,6 +1220,7 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                           "",
                       );
                       setModelMobileView("detail");
+                      setInlineTestStatus({ status: "idle", message: "" });
                     }}
                     style={{
                       display: "flex",
@@ -1395,7 +1529,18 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                     baseUrl: e.target.value,
                   })
                 }
-                placeholder="https://api.openai.com/v1"
+                onBlur={(e) => {
+                  if (e.target.value.trim()) {
+                    const norm = normalizeBaseUrl(e.target.value);
+                    if (norm !== e.target.value) {
+                      updateProviderConfig(currentProvider.name, { baseUrl: norm });
+                    }
+                  }
+                }}
+                placeholder={getBaseUrlPlaceholder(
+                  currentProvider.name,
+                  currentConfig.apiFormat,
+                )}
                 style={{
                   width: "100%",
                   padding: "8px 10px",
@@ -1570,22 +1715,97 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                 </button>
               </div>
 
-              {/* 模型选择 */}
+              {/* 模型选择与快捷添加 */}
               <div>
-                <label
+                <div
                   style={{
-                    display: "block",
-                    fontSize: 12,
-                    color: "var(--text-secondary)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
                     marginBottom: 4,
-                    fontWeight: 500,
                   }}
                 >
-                  配置模型
-                </label>
+                  <label
+                    style={{
+                      fontSize: 12,
+                      color: "var(--text-secondary)",
+                      fontWeight: 500,
+                    }}
+                  >
+                    配置模型
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickAdd(!showQuickAdd)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "var(--primary)",
+                      fontSize: 11,
+                      cursor: "pointer",
+                      padding: 0,
+                      textDecoration: "underline",
+                    }}
+                  >
+                    {showQuickAdd ? "收起快捷添加" : "+ 快捷添加模型 ID"}
+                  </button>
+                </div>
+
+                {showQuickAdd && (
+                  <div
+                    style={{
+                      display: "flex",
+                      gap: 6,
+                      marginBottom: 8,
+                      padding: 6,
+                      background: "var(--bg)",
+                      borderRadius: 6,
+                      border: "1px dashed var(--primary)",
+                    }}
+                  >
+                    <input
+                      type="text"
+                      placeholder="输入模型 ID (如 gpt-4.5 / qwen-max)..."
+                      value={quickModelId}
+                      onChange={(e) => setQuickModelId(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleQuickAddModel();
+                      }}
+                      style={{
+                        flex: 1,
+                        padding: "5px 8px",
+                        border: "1px solid var(--border)",
+                        borderRadius: 4,
+                        background: "var(--bg-secondary)",
+                        color: "var(--text)",
+                        fontSize: 12,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleQuickAddModel}
+                      style={{
+                        padding: "5px 10px",
+                        background: "var(--primary)",
+                        color: "#fff",
+                        border: "none",
+                        borderRadius: 4,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      确定
+                    </button>
+                  </div>
+                )}
+
                 <select
                   value={activeConfiguredModel?.id || ""}
-                  onChange={(e) => setConfiguringModelId(e.target.value)}
+                  onChange={(e) => {
+                    setConfiguringModelId(e.target.value);
+                    setInlineTestStatus({ status: "idle", message: "" });
+                  }}
                   style={{
                     width: "100%",
                     padding: "7px 10px",
@@ -1759,6 +1979,78 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
                     ✓ JSON 格式有效，请求时自动合并入 Request Body
                   </div>
                 )}
+
+                {/* 原地连通性与参数校验按钮 */}
+                <div
+                  style={{
+                    marginTop: 10,
+                    paddingTop: 8,
+                    borderTop: "1px dashed var(--border)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                  }}
+                >
+                  <button
+                    type="button"
+                    disabled={inlineTestStatus.status === "testing"}
+                    onClick={handleTestActiveInlineConfig}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 4,
+                      padding: "6px 12px",
+                      borderRadius: 6,
+                      background: "var(--bg)",
+                      border: "1px solid var(--border)",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color: "var(--text)",
+                      cursor:
+                        inlineTestStatus.status === "testing"
+                          ? "not-allowed"
+                          : "pointer",
+                      boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
+                    }}
+                  >
+                    <span>⚡</span>
+                    {inlineTestStatus.status === "testing"
+                      ? "正在测试当前配置..."
+                      : "测试当前模型与参数连通性"}
+                  </button>
+
+                  <div style={{ flex: 1, textAlign: "right" }}>
+                    {inlineTestStatus.status === "testing" && (
+                      <span style={{ fontSize: 11, color: "var(--warning)" }}>
+                        测速中...
+                      </span>
+                    )}
+                    {inlineTestStatus.status === "success" && (
+                      <span
+                        style={{
+                          fontSize: 12,
+                          color: "var(--success)",
+                          fontWeight: 600,
+                        }}
+                      >
+                        ✓ {inlineTestStatus.message}
+                      </span>
+                    )}
+                    {inlineTestStatus.status === "error" && (
+                      <span
+                        style={{
+                          fontSize: 12,
+                          color: "var(--error)",
+                          fontWeight: 500,
+                        }}
+                        title={inlineTestStatus.message}
+                      >
+                        ✕ {inlineTestStatus.message}
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2024,15 +2316,15 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
       </div>
 
       {/* Save Settings */}
-      <div style={{ marginTop: 6 }}>
+      <div style={{ marginTop: 6, display: "flex", gap: 8 }}>
         <button
           type="button"
           onClick={() => {
-            onSave(local);
-            showToast?.("模型配置已成功保存！");
+            onSave(local, false);
+            showToast?.("大模型配置已成功保存！");
           }}
           style={{
-            width: "100%",
+            flex: 1,
             padding: "10px 0",
             background: "var(--primary)",
             border: "none",
@@ -2045,6 +2337,25 @@ export default function SettingsPanel({ settings, onSave, showToast }: Props) {
           }}
         >
           &#128190; 保存大模型配置
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onSave(local, true);
+          }}
+          style={{
+            padding: "10px 14px",
+            background: "var(--bg-secondary)",
+            border: "1px solid var(--border)",
+            borderRadius: 8,
+            color: "var(--text)",
+            fontSize: 13,
+            fontWeight: 500,
+            cursor: "pointer",
+          }}
+          title="保存后直接返回视频摘要主视图"
+        >
+          保存并返回摘要
         </button>
       </div>
 

@@ -217,3 +217,20 @@ it("resynchronizes after a worker startup event following a connection failure",
   expect(send).toHaveBeenCalledTimes(2);
   stop();
 });
+
+it("normalizes Base URL properly with auto protocols and trimming", async () => {
+  const { normalizeBaseUrl } = await import("../src/services/settings");
+  const { getBaseUrlPlaceholder } = await import(
+    "../src/sidepanel/components/SettingsPanel"
+  );
+
+  expect(normalizeBaseUrl("api.deepseek.com/v1/")).toBe("https://api.deepseek.com/v1");
+  expect(normalizeBaseUrl("localhost:11434/")).toBe("http://localhost:11434");
+  expect(normalizeBaseUrl("  https://api.openai.com/v1/  ")).toBe("https://api.openai.com/v1");
+  expect(normalizeBaseUrl("", "https://fallback.com/v1")).toBe("https://fallback.com/v1");
+
+  expect(getBaseUrlPlaceholder("claude", "anthropic")).toBe("https://api.anthropic.com");
+  expect(getBaseUrlPlaceholder("ollama", "ollama")).toBe("http://localhost:11434");
+  expect(getBaseUrlPlaceholder("openrouter", "openai")).toBe("https://openrouter.ai/api/v1");
+  expect(getBaseUrlPlaceholder("moonshot", "openai")).toBe("https://api.moonshot.cn/v1");
+});

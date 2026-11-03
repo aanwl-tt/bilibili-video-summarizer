@@ -32,6 +32,22 @@ export async function getSettings(): Promise<ExtensionSettings> {
     providers: { ...defaults.providers, ...settings?.providers },
   };
 }
+export function normalizeBaseUrl(input?: string, fallback: string = ""): string {
+  let val = (input || "").trim();
+  if (!val) {
+    val = (fallback || "").trim();
+  }
+  if (!val) return "";
+  if (!/^https?:\/\//i.test(val)) {
+    if (val.startsWith("localhost") || val.startsWith("127.0.0.1")) {
+      val = `http://${val}`;
+    } else {
+      val = `https://${val}`;
+    }
+  }
+  return val.replace(/\/+$/, "");
+}
+
 export function snapshot(s: ExtensionSettings): TaskConfig {
   const p = s.providers[s.activeProvider];
   if (!p || !s.activeModel.trim()) throw new Error("请先配置提供商和模型");
@@ -41,10 +57,13 @@ export function snapshot(s: ExtensionSettings): TaskConfig {
     openai: "https://api.openai.com/v1",
     deepseek: "https://api.deepseek.com/v1",
     ollama: "http://localhost:11434",
+    openrouter: "https://openrouter.ai/api/v1",
+    moonshot: "https://api.moonshot.cn/v1",
+    siliconflow: "https://api.siliconflow.cn/v1",
+    volcengine: "https://ark.cn-beijing.volces.com/api/v3",
   };
-  const baseUrl = (p.baseUrl || urls[s.activeProvider] || "")
-    .trim()
-    .replace(/\/+$/, "");
+  const baseUrl = normalizeBaseUrl(p.baseUrl, urls[s.activeProvider] || "");
+  if (!baseUrl) throw new Error("缺少 Base URL 接口地址");
   const url = new URL(baseUrl);
   if (
     !["https:", "http:"].includes(url.protocol) ||

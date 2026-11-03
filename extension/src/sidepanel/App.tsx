@@ -207,11 +207,13 @@ export default function App({
         <SettingsPanel
           settings={settings}
           showToast={showToast}
-          onSave={async (s) => {
+          onSave={async (s, closeView = false) => {
             try {
               await rpc({ type: "SAVE_SETTINGS", payload: s });
               setSettings(s);
-              setView("summary");
+              if (closeView) {
+                setView("summary");
+              }
               showToast("设置已保存");
               setError("");
             } catch (e) {
