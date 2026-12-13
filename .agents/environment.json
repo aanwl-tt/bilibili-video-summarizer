@@ -1,0 +1,3 @@
+{
+  "install": "sed -i '/case \\$- in/,/esac/d' ~/.bashrc 2>/dev/null || true; if [ -s /opt/nvm/nvm.sh ]; then export NVM_DIR=/opt/nvm; . \"$NVM_DIR/nvm.sh\"; nvm install 24.15.0; nvm alias default 24.15.0; nvm use 24.15.0; ln -sfn /opt/nvm/versions/node/v24.15.0 /opt/nvm/current; grep -qxF 'export PATH=\"/opt/nvm/current/bin:$PATH\"' ~/.bashrc || echo 'export PATH=\"/opt/nvm/current/bin:$PATH\"' >> ~/.bashrc; export PATH=\"/opt/nvm/current/bin:$PATH\"; fi; if [ \"$(pnpm -v 2>/dev/null || true)\" != \"11.19.0\" ]; then npm install -g pnpm@11.19.0; fi; pnpm install --frozen-lockfile"
+}
